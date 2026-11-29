@@ -1,0 +1,202 @@
+from __future__ import annotations
+import os, re, sys, logging, httpx, asyncio, shutil, tempfile, uuid
+from pathlib import Path
+from typing import Literal
+from typing import Generic, TypeVar
+from collections import OrderedDict
+from urllib.request import url2pathname
+from urllib.parse import unquote, urlparse
+
+__all__ = ["FileType", "打印", "编译正则", "logger", "简易LRU缓存", "下载文件", "LEVEL_MAP"]
+
+FileType  = Literal["图片", "语音", "视频", "文件"]
+
+RESET = "\033[0m"
+LEVEL_COLORS = {
+    logging.DEBUG:    "\033[34m",
+    logging.INFO:     "\033[32m",
+    logging.WARNING:  "\033[33m",
+    logging.ERROR:    "\033[31m",
+    logging.CRITICAL: "\033[91m",
+}
+
+LEVEL_MAP = {
+    "debug":    logging.DEBUG,
+    "info":     logging.INFO,
+    "warn":     logging.WARNING,
+    "warning":  logging.WARNING,
+    "error":    logging.ERROR,
+    "crit":     logging.CRITICAL,
+    "critical": logging.CRITICAL,
+}
+
+LEVEL_ABBREV = {
+    "DEBUG":    "DBUG",
+    "INFO":     "INFO",
+    "WARNING":  "WARN",
+    "ERROR":    "ERRO",
+    "CRITICAL": "CRIT",
+}
+
+
+class ColorFormatter(logging.Formatter):
+    default_time_format = "%m-%d %H:%M:%S"
+    default_msec_format = "%s.%03d"
+
+    # 达到该级别就整行染色（想连 WARNING 一起染，改成 logging.WARNING）
+    FULL_COLOR_LEVEL = logging.ERROR
+
+    def format(self, record: logging.LogRecord) -> str:
+        color = LEVEL_COLORS.get(record.levelno)
+        original = record.levelname
+        name = LEVEL_ABBREV.get(original, original[:4].upper())
+
+        full_color = color if record.levelno >= self.FULL_COLOR_LEVEL else None
+        # 整行染色时级别名不再单独上色，避免 "颜色套颜色" 的 RESET 打断整行
+        record.levelname = name if full_color else (f"{color}{name}{RESET}" if color else name)
+
+        try:
+            text = super().format(record)
+        finally:
+            record.levelname = original
+
+        return f"{full_color}{text}{RESET}" if full_color else text
+
+
+logger = logging.getLogger("NapCat")
+logger.propagate = False                      # 无条件
+
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    fmt = "[%(asctime)s] [%(name)s] [%(levelname)s]: %(message)s"
+    handler.setFormatter(ColorFormatter(fmt))
+    logger.addHandler(handler)
+
+def 打印(消息: str = "", 颜色:str="\033[32m") -> None:
+    """绿色 print，不频繁的重要信息用（连接/断开/启动/异常）。"""
+    b6 = not os.environ.get("NAPCAT_NO_PRINT", "").strip().lower() in ("yes", "true", "y", "1", "on")
+    b6 and print(f"{颜色}[NapCat插件] {消息}\033[0m")
+
+
+K = TypeVar("K")
+V = TypeVar("V")
+
+class 简易LRU缓存(Generic[K, V]):
+    """轻量级 LRU 缓存，超过容量自动淘汰最久未用的条目。"""
+
+    def __init__(self, 最大容量: int = 1000) -> None:
+        self.缓存字典: OrderedDict[K, V] = OrderedDict()
+        self.最大容量 = 最大容量
+        self.pop = self.缓存字典.pop
+        self.clear = self.缓存字典.clear
+
+    def get(self, key: K, default: V = None) -> V:
+        if key not in self.缓存字典:
+            return default
+        self.缓存字典.move_to_end(key)
+        return self.缓存字典[key]
+
+    def __setitem__(self, key: K, value: V) -> None:
+        if key in self.缓存字典:
+            self.缓存字典.move_to_end(key)
+        self.缓存字典[key] = value
+        if len(self.缓存字典) > self.最大容量:
+            self.缓存字典.popitem(last=False)
+
+    def __getitem__(self, key: K) -> V:
+        self.缓存字典.move_to_end(key)
+        return self.缓存字典[key]
+
+    def __contains__(self, key: K) -> bool:
+        return key in self.缓存字典
+
+    def __len__(self) -> int:
+        return len(self.缓存字典)
+
+
+async def 下载文件(url: str, name: str) -> str | None:
+    """下载文件到本地临时目录。
+
+    支持 http://、https://、file:// 三种协议。
+    成功返回本地文件路径；任何失败（协议不支持、网络错误、文件不存在等）返回 None。
+    """
+    if not url or not name:
+        return None
+
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https", "file"):
+        return None
+
+    # 临时目录：所有下载集中放一处，不存在则创建
+    target_dir = Path(tempfile.gettempdir()) / "ntmp"
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+
+    target = target_dir / name
+    if target.exists():  # 避免并发/重名覆盖
+        target = target_dir / f"{target.stem}_{uuid.uuid4().hex[:4]}{target.suffix}"
+
+    块大小 = 64 * 1024
+    请求头 = {"User-Agent": "Mozilla/5.0 (compatible; FileDownloader/1.0)"}
+    超时 = httpx.Timeout(connect=10.0, read=60.0, write=60.0, pool=10.0)
+
+    try:
+        if scheme == "file":
+            path_str = url2pathname(unquote(parsed.path))
+            if parsed.netloc and parsed.netloc.lower() != "localhost":
+                path_str = f"//{parsed.netloc}{path_str}"
+            src = Path(path_str)
+            if not src.is_file():
+                return None
+            def _copy() -> str:
+                shutil.copyfile(src, target)
+                return str(target)
+            return await asyncio.to_thread(_copy)
+
+        # http / https：流式下载
+        async with httpx.AsyncClient(
+            timeout=超时, follow_redirects=True, headers=请求头
+        ) as client:
+            async with client.stream("GET", url) as resp:
+                resp.raise_for_status()
+                expected = int(resp.headers.get("content-length") or 0)
+
+                written = 0
+                with target.open("wb") as f:
+                    async for chunk in resp.aiter_bytes(块大小):
+                        f.write(chunk)
+                        written += len(chunk)
+
+                if expected and written != expected:
+                    raise IOError(f"下载不完整：{written}/{expected} 字节")
+
+        return str(target)
+
+    except Exception:
+        # 失败时清掉半成品
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
+
+def 编译正则(正则列表:list[str]) -> list[re.Pattern]:
+    compiled: list[re.Pattern] = []
+    for p in 正则列表:
+        if isinstance(p, re.Pattern):
+            compiled.append(p)
+            continue
+        if not isinstance(p, str) or not p:
+            continue
+        try:
+            compiled.append(re.compile(p))
+        except re.error as e:
+            logger.warning(f"非法正则已跳过: {p!r} -> {e}")
+    return compiled
