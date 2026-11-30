@@ -1,7 +1,7 @@
 from __future__ import annotations
 import uuid
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -10,8 +10,8 @@ from .ws import WS
 from .config import Config
 
 __all__ = [
-    "设置实例", "消息组件", "File", "Image", "Video", "Record", "At", "Text", "Message", "Mlist",
-    "构建消息列", "Face", "Forward", "Reply", "Other"
+    "设置实例", "消息组件", "File", "Image", "Video", "Record", "At", "Plain", "Message", "Mlist",
+    "构建消息列", "Face", "Forward", "Reply", "Other", "Text"
 ]
 
 _ws: WS
@@ -50,6 +50,8 @@ class 消息组件(ABC):
     def __str__(self) -> str:
         return self.to_str()
 
+class 附件组件(消息组件, ABC):
+    pass
 
 @dataclass
 class File(消息组件):
@@ -58,7 +60,7 @@ class File(消息组件):
     name: str
     size: float
     显示名称: FileType = "文件"
-    _已尝试获取: bool = False
+    _已尝试获取: bool = field(default=False, repr=False, compare=False)
 
     def __post_init__(self):
         if not self.path:
@@ -106,13 +108,17 @@ class Record(File):
     显示名称: FileType = "语音"
 
 
+class Text(消息组件, ABC):
+    pass
+
+
 @dataclass
 class At(消息组件):
     qq: str
     gid: str
     self_id: str
     name: str = ""
-    _已尝试获取: bool = False
+    _已尝试获取: bool = field(default=False, repr=False, compare=False)
 
     def __post_init__(self):
         self.qq = str(self.qq or "")
@@ -153,7 +159,7 @@ class At(消息组件):
 
 
 @dataclass
-class Text(消息组件):
+class Plain(Text):
     text: str
 
     def to_str(self) -> str:
@@ -165,27 +171,28 @@ class Text(消息组件):
 
 
 @dataclass
-class Face(消息组件):
-    face_id: str
+class Face(Text):
+    id: str
 
     def to_str(self):
-        return f" [QQ表情:id={self.face_id}] "
+        return f" [QQ表情:id={self.id}] "
 
     @classmethod
     def from_data(cls, data: dict):
-        return cls(face_id=data["id"])
+        return cls(id=data["id"])
 
 
 @dataclass
 class Forward(消息组件):
-    fid: str
+    id: str    # 实际上这个ID并非消息ID，是获取合并转发信息所用的ID
+    """获取合并转发信息所用的ID"""
 
     def to_str(self):
-        return f" [合并转发消息:msg_id={self.fid}] "
+        return f" [合并转发消息:query_id={self.id}] "
 
     @classmethod
     def from_data(cls, data: dict):
-        return cls(fid=data["id"])
+        return cls(id=data["id"])
 
 
 @dataclass
@@ -195,9 +202,9 @@ class Reply(消息组件):
     gid: str = ""
     self_id: str = ""
     text: str = ""
-    _已尝试获取: bool = False
     no_get: bool = False
     """调用get()是否不要获取"""
+    _已尝试获取: bool = field(default=False, repr=False, compare=False)
 
     def __post_init__(self):
         self.id = str(self.id or "")
@@ -299,7 +306,7 @@ def 构建消息列(data: dict | list, gid: str = "", self_id: str = "", no_repl
             p.append(At.from_data(dt, gid=gid, self_id=self_id))
         # 文本
         elif t == "text":
-            p.append(Text.from_data(dt))
+            p.append(Plain.from_data(dt))
         # 图片
         elif t == "image":
             p.append(Image.from_data(dt))

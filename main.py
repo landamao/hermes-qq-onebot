@@ -427,27 +427,22 @@ class NapCat适配器(BasePlatformAdapter):
             logger.warning(f"未解析到任何信息，此消息将被丢弃，raw={data}")
             return
         艾特了自己 = False
-        艾特了他人 = False
         reply:Reply|None = None
-        指令文本列: Mlist = 组件列表.copy()
-        del_idxs = set()
+        指令文本列 = Mlist()
         for idx, i in enumerate(组件列表):
-            if isinstance(i, At):
-                if i.艾特自己:
+            if isinstance(i, Text):
+                指令文本列.append(i)
+            if isinstance(i, At) and i.艾特自己:
                     艾特了自己 = True
-                    not 艾特了他人 and del_idxs.add(idx)
-                else:
-                    艾特了他人 = True
             elif isinstance(i, Reply):
                 reply = i  # 一个消息只会有一个回复组件
                 组件列表 = 组件列表.copy()
-                del_idxs.add(idx)
-                del 组件列表[idx]
-
-        if del_idxs:
-            指令文本列 = Mlist(x for i, x in enumerate(指令文本列) if i not in del_idxs)
+                del 组件列表[idx]  # 删掉Reply，网关的Reply需要单独传入
 
         是指令 = False
+        z0 = 指令文本列 and 指令文本列[0]
+        if isinstance(z0, At) and z0.艾特自己:
+            del 指令文本列[0]  # 去掉第一个艾特自己，通常我们会 @机器人 /help
         正则通过 = False
         patt = None
         临时最终文本列: Mlist
@@ -465,7 +460,7 @@ class NapCat适配器(BasePlatformAdapter):
             正则列 = 临时最终文本列.copy()
             z = Mlist()
             y = Mlist()
-            while 正则列 and isinstance(正则列[0], File):
+            while 正则列 and isinstance(正则列[0], File):  # 移除前后的附件，让正则更好判断
                 z.append(正则列.pop(0))
             while 正则列 and isinstance(正则列[-1], File):
                 y.append(正则列.pop(-1))
@@ -477,7 +472,7 @@ class NapCat适配器(BasePlatformAdapter):
                     break
 
         通过 = bool(
-            是私聊触发 or (是指令 and (not 艾特了他人))
+            是私聊触发 or 是指令
             or (艾特了自己 and cfg.艾特触发) or 正则通过
         )
 
@@ -491,11 +486,11 @@ class NapCat适配器(BasePlatformAdapter):
         # 通过了才下载
         await 临时最终文本列.get_all()
 
-        relpy_text = None
+        reply_text = None
         reply_id = None
         if reply:
             await reply.get()
-            relpy_text = reply.to_str()
+            reply_text = reply.to_str()
             reply_id = reply.id
 
         # get_all() 之后再替换
@@ -503,7 +498,7 @@ class NapCat适配器(BasePlatformAdapter):
             最正文本 = patt.sub("", 正文本).strip()
             logger.debug(f"正则匹配后删除：{正文本} => {最正文本}")
             最终文本 = f"{z.to_str()} {最正文本} {y.to_str()}".strip()  # noqa
-            if not (最终文本 or relpy_text):
+            if not (最终文本 or reply_text):
                 logger.warning(f"正则匹配删除后无内容，此消息将被丢弃")
                 return
         elif 是指令:
@@ -519,6 +514,8 @@ class NapCat适配器(BasePlatformAdapter):
                     (f"{指令文本[:50]}..." if len(指令文本) > 50 else 指令文本) +
                     " 指令转换=> " + (f"{最终文本[:50]}..." if len(最终文本) > 50 else 最终文本)
                 )
+            其他列 = Mlist( i for i in 组件列表 if not isinstance(i, Text))
+            最终文本 = 最终文本 + 其他列.to_str()  # 把附件加回到末尾
         else:
             最终文本 = 临时最终文本列.to_str()
 
@@ -549,12 +546,12 @@ class NapCat适配器(BasePlatformAdapter):
             raw_message=data,
             message_id=event.message_id or None,
             reply_to_message_id=reply_id,
-            reply_to_text=relpy_text,
+            reply_to_text=reply_text,
         )
 
         logger.info(
-            f"发送给网关：(Reply:{relpy_text}) {最终文本}"
-            if relpy_text else
+            f"发送给网关：(Reply:{reply_text}) {最终文本}"
+            if reply_text else
             f"发给网关：{最终文本}"
         )
 
