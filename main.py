@@ -466,9 +466,9 @@ class NapCat适配器(BasePlatformAdapter):
             z = Mlist()
             y = Mlist()
             while 正则列 and isinstance(正则列[0], File):
-                z.append(正则列.pop())
+                z.append(正则列.pop(0))
             while 正则列 and isinstance(正则列[-1], File):
-                y.append(正则列.pop())
+                y.append(正则列.pop(-1))
             正文本 = 正则列.to_str()
             for pat in cfg.正则编译列表:
                 if pat.search(正文本):
@@ -502,7 +502,7 @@ class NapCat适配器(BasePlatformAdapter):
         if patt and cfg.匹配后删除:
             最正文本 = patt.sub("", 正文本).strip()
             logger.debug(f"正则匹配后删除：{正文本} => {最正文本}")
-            最终文本 = f"{z.to_str()} {最正文本} {y.to_str()}" # noqa
+            最终文本 = f"{z.to_str()} {最正文本} {y.to_str()}".strip()  # noqa
             if not (最终文本 or relpy_text):
                 logger.warning(f"正则匹配删除后无内容，此消息将被丢弃")
                 return
@@ -560,7 +560,7 @@ class NapCat适配器(BasePlatformAdapter):
 
         await self.handle_message(事件)
 
-        if cfg.贴表情列表 and event.message_id:
+        if event.is_group and cfg.贴表情列表 and event.message_id:
             await self.ws.贴表情(msg_id=event.message_id, face_id=cfg.随机表情())
 
     async def get_chat_info(self, chat_id: str) -> dict:

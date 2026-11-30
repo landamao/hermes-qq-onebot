@@ -139,6 +139,7 @@ async def 下载文件(url: str, name: str) -> str | None:
     except OSError:
         return None
 
+    name = Path(name).name
     target = target_dir / name
     if target.exists():  # 避免并发/重名覆盖
         target = target_dir / f"{target.stem}_{uuid.uuid4().hex[:4]}{target.suffix}"

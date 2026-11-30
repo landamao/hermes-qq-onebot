@@ -276,13 +276,18 @@ def 构建消息列(data: dict | list, gid: str = "", self_id: str = "", no_repl
         gid = gid or data.get("group_id", 0)
         self_id = self_id or data.get("self_id", 0)
         msg = data.get("message")
+        if not msg:
+            logger.warning(f"构建消息组件失败，无有效内容，此消息将被丢弃，raw={data}")
+        elif isinstance(msg, str):
+            logger.warning(f"构建消息组件失败，类型为 str，可能为CQ码，raw={data}")
+            return Mlist([Other(raw=msg)])
     elif isinstance(data, list):
         msg = data
     elif isinstance(data, str):
-        logger.warning(f"构建文本失败，类型为 str，可能为CQ码，raw={data}")
+        logger.warning(f"构建消息组件失败，类型为 str，可能为CQ码，raw={data}")
         return Mlist([Other(raw=data)])
     else:
-        logger.warning(f"构建文本失败，无法解析的类型={type(data).__name__}，此消息将被丢弃，raw={data}")
+        logger.warning(f"构建消息组件失败，无法解析的类型={type(data).__name__}，此消息将被丢弃，raw={data}")
         return Mlist()
     p = Mlist()
 

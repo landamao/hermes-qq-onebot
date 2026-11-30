@@ -48,7 +48,8 @@ class Config:
             环键 = f"napcat_{键}".upper()
             环值 = os.environ.get(环键)
             if 环值 is None:
-                return cfg.get(键, 默认值)
+                v3 = cfg.get(键)
+                return 默认值 if v3 is None else v3
             return 环值
 
         # ws连接
@@ -76,7 +77,7 @@ class Config:
                 elif v.endswith("G"):
                     r = float(v[:-1]) * 1024 * 1024 * 1024
                 else:
-                    r = float(v) * 1024
+                    r = float(v) * 1024 * 1024
             except (ValueError, TypeError):
                 logger.error(f"配置值={yv}解析失败，使用默认值10MB")
                 return 10 * 1024 * 1024
@@ -120,7 +121,7 @@ class Config:
                 return []
             def 解析字符串(v2:str) -> list[str]:
                 v2 = ''.join(v2.split()).replace("，", ",")
-                return [ str(i2) for i2 in v2.split(",") ]
+                return [ i2 for i2 in v2.split(",") if i2 ]
             if isinstance(v, str):
                 return 解析字符串(v)
             elif isinstance(v, list):
@@ -167,7 +168,7 @@ class Config:
         self.合并转发阈值 = int(float(环境变量("merge_forward_threshold", 800))) # 兼容 800.0
         self.指令前缀 = str(环境变量("command_prefix", "/")).strip() or "/"
 
-        self.日志级别 = 环境变量("log_level", "info").lower()
+        self.日志级别 = str(环境变量("log_level") or "info").strip().lower()
         logger.setLevel(LEVEL_MAP.get(self.日志级别, LEVEL_MAP['info']))
 
         self.自动发送本地文件 = 解析布尔(环境变量("auto_send_local_files", False))

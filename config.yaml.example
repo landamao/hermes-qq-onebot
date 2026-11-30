@@ -8,7 +8,7 @@ ws_token: ""                        # 令牌（可选）
 
 # ── 媒体下载限制 ──，此项不支持环境变量覆盖
 # 没有 file_size 时不下载，有 file_size 时超限不下载，只保留 URL，0或-1表示不限制
-# 支持 KB/MB/GB（不区分大小写），支持1.5GB小数形式，无单位视为KB
+# 支持 KB/MB/GB（不区分大小写），支持1.5GB小数形式，无单位视为MB
 download_limits:
     image: 10MB                     # 图片限制
     record: 10MB                    # 语音限制
