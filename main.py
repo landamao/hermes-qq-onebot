@@ -314,7 +314,7 @@ class NapCat适配器(BasePlatformAdapter):
 
     async def 处理WS事件(self, data: dict):
         """WS 事件分发入口。"""
-        logger.debug(f"收到消息：{(data.get('raw_message') or '(其他事件)')[:50]}")
+        logger.debug(f"收到消息：{str(data.get('raw_message') or '(其他事件)')[:50]}")
         try:
             await self.处理所有消息(data)
         except Exception as e:
@@ -433,13 +433,14 @@ class NapCat适配器(BasePlatformAdapter):
             if isinstance(i, Text):
                 指令文本列.append(i)
             if isinstance(i, At) and i.艾特自己:
-                    艾特了自己 = True
+                艾特了自己 = True
             elif isinstance(i, Reply):
                 reply = i  # 一个消息只会有一个回复组件
                 组件列表 = 组件列表.copy()
                 del 组件列表[idx]  # 删掉Reply，网关的Reply需要单独传入
 
         是指令 = False
+        await 指令文本列.get_all()  # 先把艾特的get了，否则已经to_str了仍然不显示名字，由于昵称有缓存，所以问题不大
         z0 = 指令文本列 and 指令文本列[0]
         if isinstance(z0, At) and z0.艾特自己:
             del 指令文本列[0]  # 去掉第一个艾特自己，通常我们会 @机器人 /help
@@ -504,20 +505,22 @@ class NapCat适配器(BasePlatformAdapter):
         elif 是指令:
             pf = cfg.指令前缀
             t9 = 指令文本.removeprefix(pf).strip()
-            if t9 in 中文指令表:  # 精准命中
-                最终文本 = '/' + 中文指令表[t9]
+            p0 = t9 and t9.split()[0]
+            if p0 in 中文指令表:
+                pp0 = '/' + 中文指令表[p0]
+                最终文本 = pp0 + t9.removeprefix(p0)
             elif pf == '/':
                 最终文本 = 指令文本
             else:
                 最终文本 = 指令文本.replace(pf, '/', 1)
-                logger.info(
-                    (f"{指令文本[:50]}..." if len(指令文本) > 50 else 指令文本) +
-                    " 指令转换=> " + (f"{最终文本[:50]}..." if len(最终文本) > 50 else 最终文本)
-                )
+                logger.info(f"{省略(指令文本)}  指令转换=> {省略(最终文本)}")
             其他列 = Mlist( i for i in 组件列表 if not isinstance(i, Text))
-            最终文本 = 最终文本 + 其他列.to_str()  # 把附件加回到末尾
+            await 其他列.get_all()
+            最终文本 = 最终文本 + ' ' + 其他列.to_str()  # 把附件加回到末尾
         else:
             最终文本 = 临时最终文本列.to_str()
+
+        最终文本 = 最终文本.strip()  # 最后再执行一次，前面就不用担心了
 
         if event.is_group:
             chat_id = f"napcat_group_{gid}"
@@ -619,7 +622,7 @@ class NapCat适配器(BasePlatformAdapter):
             msg = f"无可用群ID或用户ID，会话信息={str(会话)}"
             logger.error(msg)
             结果 = Result(success=False, message=str(msg))
-        t2 = text[:10] + '...' if len(text)> 10 else text
+        t2 = 省略(text, 10)
         if 结果.success:
             logger.debug(f"发送完成：{t2} => {结果.data or '(无data)'}")
             if 需要授权:

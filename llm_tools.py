@@ -1,5 +1,8 @@
 from __future__ import annotations
+import time
 from tools.registry import tool_error, tool_result
+from .utils import logger, 省略
+
 
 def 获取适配器():
     """获取运行中的 NapCat适配器实例。"""
@@ -55,6 +58,7 @@ CQ 码格式示例：
 
 async def tool_send_message(args: dict, **_) -> str:
     """发送 QQ 消息，复用适配器的完整发送链路（CQ码检测、合并转发、拆分等）。"""
+
     目标类型 = str(args.get("target_type") or "").strip().lower()
     目标ID = str(args.get("target_id") or "").strip()
     禁用解析 = args.get("auto_escape")
@@ -62,17 +66,24 @@ async def tool_send_message(args: dict, **_) -> str:
         禁用解析 = str(禁用解析 or "").strip().lower() in ("yes", "true", "y", "1", "on")
 
     消息内容 = args.get("message") or ""
-
+    e_msg = None
     if 目标类型 not in ("group", "private"):
-        return tool_error("target_type 必须是 group 或 private")
+        e_msg = "target_type 必须是 group 或 private"
     if not 目标ID:
-        return tool_error("target_id 不能为空")
+        e_msg = "target_id 不能为空"
     if not 消息内容:
-        return tool_error("message 不能为空")
+        e_msg = "message 不能为空"
 
+    if e_msg:
+        logger.warning(f"llm使用发送 OneBot 消息工具参数错误,参数={args!r}，错误={e_msg}，")
+        return tool_error(e_msg)
+
+    op = time.time()
     适配器 = 获取适配器()  # noqa
     if 适配器 is None:
-        return tool_error("OneBot适配器未初始化，无法使用")
+        e_msg = "OneBot适配器未初始化，无法使用"
+        logger.warning(f"llm使用发送 OneBot 消息工具发送错误：参数={省略(args)!r}，错误={e_msg}，")
+        return tool_error(e_msg)
 
     # 构建适配器能识别的 chat_id 格式
     if 目标类型 == "group":
@@ -83,15 +94,23 @@ async def tool_send_message(args: dict, **_) -> str:
     try:
         会话信息 = await 适配器.解析会话ID(chat_id)  # noqa
         result = await 适配器.发送文本消息(会话=会话信息, text=消息内容, auto_escape=禁用解析)  # noqa
+        ed = time.time()
         if result.success:
+            logger.info(
+                f"llm使用发送 OneBot 消息工具，耗时{ed-op:.2f}秒：{'群号' if 目标类型 == 'group' else 'QQ'}={目标ID}，"
+                f"内容={消息内容!r}，结果消息ID={result.message_id}"
+            )
             return tool_result(str({
                 "success": True,
                 "target_type": 目标类型,
                 "target_id": 目标ID,
                 "message_id": result.message_id,
             }))
+        logger.warning(f"llm使用发送 OneBot 消息工具发送失败，耗时{ed-op:.2f}秒：参数={省略(args)!r}，错误={result.message}")
         return tool_error(f"发送失败: {result.message}")
     except Exception as e:
+        ed = time.time()
+        logger.warning(f"llm使用发送 OneBot 消息工具发送错误，耗时{ed-op:.2f}秒：参数={args!r}，错误={e}")
         return tool_error(f"发送异常: {e}")
 
 
@@ -133,22 +152,34 @@ async def tool_call_action(args: dict, **_) -> str:
     """调用任意 OneBot API 动作。"""
     动作 = str(args.get("action") or "").strip()
     if not 动作:
-        return tool_error("action 不能为空")
+        msg = "action 不能为空"
+        logger.warning(f"llm使用请求 OneBot API 工具参数错误：action={动作!r}，错误={msg}")
+        return tool_error(msg)
+    op = time.time()
     参数 = args.get("params") or {}
     try:
         适配器 = 获取适配器() # noqa
         if 适配器 is None:
-            return tool_error("OneBot适配器未初始化，无法使用")
+            msg = "OneBot适配器未初始化，无法使用"
+            logger.warning(f"llm使用请求 OneBot API 工具发生错误：参数={省略(args)!r}，错误={msg}")
+            return tool_error(msg)
         结果 = await 适配器.ws.调用API(动作, 参数)  # noqa
+        ed = time.time()
         if 结果.success:
-            return tool_result(str({
+            msg = str({
                 "success": True,
                 "action": 动作,
                 "data": 结果.get("data"),
                 "retcode": 结果.get("retcode"),
-            }))
-        return tool_error(str(结果.message or 结果.raw))
+            })
+            logger.info(f"llm使用请求 OneBot API 工具，耗时{ed-op:.2f}秒：action={动作!r}，params={省略(参数)}，结果={省略(msg)}")
+            return tool_result(msg)
+        e = str(结果.message or 结果.raw)
+        logger.warning(f"llm使用请求 OneBot API 工具发生错误，耗时{ed-op:.2f}秒：参数={省略(args)!r}，错误={e}")
+        return tool_error(e)
     except Exception as e:
+        ed = time.time()
+        logger.warning(f"llm使用请求 OneBot API 工具发生错误，耗时{ed-op:.2f}秒：参数={args!r}，错误={e}")
         return tool_error(str(e))
 
 

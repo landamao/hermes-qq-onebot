@@ -113,7 +113,7 @@ class Text(消息组件, ABC):
 
 
 @dataclass
-class At(消息组件):
+class At(Text):
     qq: str
     gid: str
     self_id: str

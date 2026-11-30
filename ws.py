@@ -5,7 +5,8 @@ from dataclasses import dataclass, field, asdict
 from urllib.parse import parse_qs, urlparse
 from websockets.asyncio.server import ServerConnection
 
-from .utils import 打印, logger, 简易LRU缓存
+from .utils import 打印, logger, 简易LRU缓存, 省略
+
 
 @dataclass
 class Result:
@@ -14,7 +15,7 @@ class Result:
     message_id: str = ""
     message:str = ""
     """注意这通常是错误消息，如需组件需从data获取，如data.get("message")"""
-    data:dict[str, Any] = field(default_factory=dict)
+    data:dict[str, Any] | list = field(default_factory=dict)
 
     def __post_init__(self):
         if self.raw is None:
@@ -28,11 +29,16 @@ class Result:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Result:
+        dt = data.get("data")
+        if isinstance(dt, dict):
+            message_id = str(dt.get("message_id") or "")
+        else:
+            message_id = ""
         return cls(
             success=data.get("status") == "ok",
-            message_id=str((data.get("data") or {}).get("message_id") or ""),
+            message_id=message_id,
             message=str(data.get("message") or data.get("msg") or ""),
-            data=data.get("data") or {},
+            data=dt or {},
             raw=data
         )
 
@@ -232,12 +238,13 @@ class WS:
         except json.JSONDecodeError:
             logger.debug(f"反向WS: 非JSON消息: {raw[:200]}")
         except Exception as e:
-            logger.error(f"反向WS事件处理错误: {e}", exc_info=True)
+            logger.error(f"反向WS事件处理错误,raw={raw}\n{e}", exc_info=True)
 
     async def 调用API(self, 动作: str, 参数: dict, 超时秒数: float = 120.0) -> Result:
         """调用 OneBot API 并等待响应。"""
         # 反向 WS 的 listener 在听不代表 NapCat 已连上。启动通知或首条消息可能
         # 比客户端早到，这里先等一小段时间，避免直接撞上“WebSocket 未连接”。
+        logger.debug(f"[WS] 收到API请求：{动作} => {省略(参数)}")
         if not self.已连接:
             等待秒数 = min(self.等待连接秒数, 超时秒数)
             try:

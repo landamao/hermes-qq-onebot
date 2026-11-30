@@ -7,7 +7,7 @@ from collections import OrderedDict
 from urllib.request import url2pathname
 from urllib.parse import unquote, urlparse
 
-__all__ = ["FileType", "打印", "编译正则", "logger", "简易LRU缓存", "下载文件", "LEVEL_MAP"]
+__all__ = ["FileType", "打印", "编译正则", "logger", "简易LRU缓存", "下载文件", "LEVEL_MAP", "省略"]
 
 FileType  = Literal["图片", "语音", "视频", "文件"]
 
@@ -43,24 +43,41 @@ class ColorFormatter(logging.Formatter):
     default_time_format = "%m-%d %H:%M:%S"
     default_msec_format = "%s.%03d"
 
-    # 达到该级别就整行染色（想连 WARNING 一起染，改成 logging.WARNING）
-    FULL_COLOR_LEVEL = logging.ERROR
+    FULL_COLOR_LEVEL = logging.WARNING
+    _MSG_MARK = "\x00MSG\x00"
 
     def format(self, record: logging.LogRecord) -> str:
         color = LEVEL_COLORS.get(record.levelno)
         original = record.levelname
-        name = LEVEL_ABBREV.get(original, original[:4].upper())
-
-        full_color = color if record.levelno >= self.FULL_COLOR_LEVEL else None
-        # 整行染色时级别名不再单独上色，避免 "颜色套颜色" 的 RESET 打断整行
-        record.levelname = name if full_color else (f"{color}{name}{RESET}" if color else name)
-
+        record.levelname = LEVEL_ABBREV.get(original, original[:4].upper())
         try:
             text = super().format(record)
         finally:
             record.levelname = original
 
-        return f"{full_color}{text}{RESET}" if full_color else text
+        if not color:
+            return text
+        if record.levelno >= self.FULL_COLOR_LEVEL:
+            return f"{color}{text}{RESET}"
+        return text  # 低级别的着色在 formatMessage 里处理
+
+    def formatMessage(self, record: logging.LogRecord) -> str:
+        color = LEVEL_COLORS.get(record.levelno)
+        if not color or record.levelno >= self.FULL_COLOR_LEVEL:
+            return super().formatMessage(record)
+
+        msg = record.message
+        record.message = self._MSG_MARK
+        try:
+            s = super().formatMessage(record)
+        finally:
+            record.message = msg
+
+        head, _, tail = s.partition(self._MSG_MARK)
+        head = f"{color}{head}{RESET}" if head else ""
+        tail = f"{color}{tail}{RESET}" if tail else ""
+        return f"{head}{msg}{tail}"
+
 
 
 logger = logging.getLogger("NapCat")
@@ -205,3 +222,7 @@ def 编译正则(正则列表:list[str]) -> list[re.Pattern]:
         except re.error as e:
             logger.warning(f"非法正则已跳过: {p!r} -> {e}")
     return compiled
+
+def 省略(s, length:int=50):
+    s = str(s)
+    return s[:length] + '...' if len(s) > length else s
