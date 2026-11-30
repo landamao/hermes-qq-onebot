@@ -1,5 +1,5 @@
 from __future__ import annotations
-import os, re, sys, logging, httpx, asyncio, shutil, tempfile, uuid
+import os, re, logging, httpx, asyncio, shutil, tempfile, uuid
 from pathlib import Path
 from typing import Literal
 from typing import Generic, TypeVar
@@ -154,9 +154,11 @@ async def 下载文件(url: str, name: str) -> str | None:
                 path_str = f"//{parsed.netloc}{path_str}"
             src = Path(path_str)
             if not src.is_file():
+                logger.warning(f"下载文件失败：{url} => 源不存在或不是文件")
                 return None
             def _copy() -> str:
                 shutil.copyfile(src, target)
+                logger.debug(f"下载文件成功：{url} => {target}")
                 return str(target)
             return await asyncio.to_thread(_copy)
 
@@ -175,8 +177,10 @@ async def 下载文件(url: str, name: str) -> str | None:
                         written += len(chunk)
 
                 if expected and written != expected:
-                    raise IOError(f"下载不完整：{written}/{expected} 字节")
+                    logger.warning(f"下载文件失败：{url} => {written}/{expected} 字节")
+                    return None
 
+        logger.debug(f"下载文件成功：{url} => {target}")
         return str(target)
 
     except Exception:

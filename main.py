@@ -452,7 +452,9 @@ class NapCat适配器(BasePlatformAdapter):
         patt = None
         临时最终文本列: Mlist
         是私聊触发 = False
-        if 指令文本列.to_str().startswith(cfg.指令前缀):
+        正文本 = ""
+        指令文本 = 指令文本列.to_str()
+        if 指令文本.startswith(cfg.指令前缀):
             是指令 = True
             临时最终文本列 = 指令文本列
         elif (not event.is_group) and cfg.私聊总是触发:
@@ -460,9 +462,16 @@ class NapCat适配器(BasePlatformAdapter):
             临时最终文本列 = 组件列表
         else:
             临时最终文本列 = 组件列表
-            t8 = 组件列表.to_str()
+            正则列 = 临时最终文本列.copy()
+            z = Mlist()
+            y = Mlist()
+            while 正则列 and isinstance(正则列[0], File):
+                z.append(正则列.pop())
+            while 正则列 and isinstance(正则列[-1], File):
+                y.append(正则列.pop())
+            正文本 = 正则列.to_str()
             for pat in cfg.正则编译列表:
-                if pat.search(t8):
+                if pat.search(正文本):
                     正则通过 = True
                     patt = pat
                     break
@@ -474,29 +483,13 @@ class NapCat适配器(BasePlatformAdapter):
 
         if not 通过:
             if 是指令:
-                logger.debug(f"{'群=' + gid + '  ' if gid else ''}QQ={uid}：指令消息包含艾特其他人，丢弃")
+                logger.debug(f"消息文本={指令文本}：指令消息包含艾特其他人，丢弃")
             else:
-                logger.debug(f"{'群=' + gid + '  ' if gid else ''}QQ={uid}：消息未通过正则匹配，丢弃")
+                logger.debug(f"消息文本={正文本 or '(无文本内容)'}：消息未通过正则匹配，丢弃")
             return
 
         # 通过了才下载
         await 临时最终文本列.get_all()
-        临时最终文本 = 临时最终文本列.to_str()
-        if 是指令:
-            pf = cfg.指令前缀
-            t9 = 临时最终文本.removeprefix(pf).strip()
-            if t9 in 中文指令表:  # 精准命中
-                最终文本 = '/' + 中文指令表[t9]
-            elif pf == '/':
-                最终文本 = 临时最终文本
-            else:
-                最终文本 = 临时最终文本.replace(pf, '/', 1)
-                logger.info(
-                    (f"{临时最终文本[:50]}..." if len(临时最终文本) > 50 else 临时最终文本) +
-                    " 指令转换=> " + (f"{最终文本[:50]}..." if len(最终文本) > 50 else 最终文本)
-                )
-        else:
-            最终文本 = 临时最终文本
 
         relpy_text = None
         reply_id = None
@@ -507,15 +500,27 @@ class NapCat适配器(BasePlatformAdapter):
 
         # get_all() 之后再替换
         if patt and cfg.匹配后删除:
-            try:
-                y8 = 最终文本
-                最终文本 = patt.sub("", 最终文本).strip()
-                logger.debug(f"正则匹配后删除：{y8} => {最终文本}")
-                if not (最终文本 or relpy_text):
-                    logger.warning(f"正则匹配删除后无内容，此消息将被丢弃")
-                    return
-            except Exception:
-                pass
+            最正文本 = patt.sub("", 正文本).strip()
+            logger.debug(f"正则匹配后删除：{正文本} => {最正文本}")
+            最终文本 = f"{z.to_str()} {最正文本} {y.to_str()}" # noqa
+            if not (最终文本 or relpy_text):
+                logger.warning(f"正则匹配删除后无内容，此消息将被丢弃")
+                return
+        elif 是指令:
+            pf = cfg.指令前缀
+            t9 = 指令文本.removeprefix(pf).strip()
+            if t9 in 中文指令表:  # 精准命中
+                最终文本 = '/' + 中文指令表[t9]
+            elif pf == '/':
+                最终文本 = 指令文本
+            else:
+                最终文本 = 指令文本.replace(pf, '/', 1)
+                logger.info(
+                    (f"{指令文本[:50]}..." if len(指令文本) > 50 else 指令文本) +
+                    " 指令转换=> " + (f"{最终文本[:50]}..." if len(最终文本) > 50 else 最终文本)
+                )
+        else:
+            最终文本 = 临时最终文本列.to_str()
 
         if event.is_group:
             chat_id = f"napcat_group_{gid}"
