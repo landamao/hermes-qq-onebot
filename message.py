@@ -96,14 +96,18 @@ class File(消息组件):
         )
 
 
+# 子类也要 @dataclass：否则沿用 File 生成的 __init__，实例上的 显示名称 会被赋成默认的「文件」
+@dataclass
 class Image(File):
     显示名称: FileType = "图片"
 
 
+@dataclass
 class Video(File):
     显示名称: FileType = "视频"
 
 
+@dataclass
 class Record(File):
     显示名称: FileType = "语音"
 
@@ -285,6 +289,7 @@ def 构建消息列(data: dict | list, gid: str = "", self_id: str = "", no_repl
         msg = data.get("message")
         if not msg:
             logger.warning(f"构建消息组件失败，无有效内容，此消息将被丢弃，raw={data}")
+            return Mlist()
         elif isinstance(msg, str):
             logger.warning(f"构建消息组件失败，类型为 str，可能为CQ码，raw={data}")
             return Mlist([Other(raw=msg)])
@@ -306,7 +311,9 @@ def 构建消息列(data: dict | list, gid: str = "", self_id: str = "", no_repl
             p.append(At.from_data(dt, gid=gid, self_id=self_id))
         # 文本
         elif t == "text":
-            p.append(Plain.from_data(dt))
+            t8 = dt['text']
+            if t8.strip():  # 丢弃空段
+                p.append(Plain(text=t8))
         # 图片
         elif t == "image":
             p.append(Image.from_data(dt))

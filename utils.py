@@ -227,15 +227,15 @@ async def 下载文件(url: str, name: str | None = None) -> str | None:
                 resp.raise_for_status()
                 expected = int(resp.headers.get("content-length") or 0)
 
-                written = 0
                 with target.open("wb") as f:
                     async for chunk in resp.aiter_bytes(块大小):
                         f.write(chunk)
-                        written += len(chunk)
 
-                if expected and written != expected:
-                    logger.warning(f"下载文件失败：下载不完整，{url} => {written}/{expected} 字节")
-                    raise IOError(f"下载不完整：{written}/{expected} 字节")
+                # Content-Length 是线上传输的字节数（gzip 等压缩后的），aiter_bytes 给的是解压后的，要用实际收到的字节数比
+                received = resp.num_bytes_downloaded
+                if expected and received != expected:
+                    logger.warning(f"下载文件失败：下载不完整，{url} => {received}/{expected} 字节")
+                    raise IOError(f"下载不完整：{received}/{expected} 字节")
 
         logger.debug(f"下载文件成功：{url} => {target}")
         return str(target)

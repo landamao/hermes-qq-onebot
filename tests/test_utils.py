@@ -1,6 +1,7 @@
 """utils: the LRU cache, regex compiling, console output and file downloads."""
 import asyncio
 import contextlib
+import gzip
 import logging
 import re
 from pathlib import Path
@@ -122,12 +123,13 @@ async def test_download_rejects_unusable_input(url, name):
 
 
 @contextlib.asynccontextmanager
-async def http_server(status: int, body: bytes):
-    """A one-route HTTP/1.1 server on localhost answering every request with ``status`` and ``body``."""
+async def http_server(status: int, body: bytes, headers: str = ""):
+    """A one-route HTTP/1.1 server on localhost answering every request with ``status`` and ``body``;
+    ``headers`` holds extra ``Name: value\\r\\n`` lines."""
 
     async def respond(reader, writer):
         await reader.readuntil(b"\r\n\r\n")
-        head = f"HTTP/1.1 {status} X\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+        head = f"HTTP/1.1 {status} X\r\nContent-Length: {len(body)}\r\n{headers}Connection: close\r\n\r\n"
         writer.write(head.encode() + body)
         await writer.drain()
         writer.close()
@@ -144,6 +146,14 @@ async def test_download_over_http(download_dir):
     async with http_server(200, b"\x89PNG data") as base:
         path = Path(await 下载文件(f"{base}/files/pic.png", "pic.png"))
     assert (path, path.read_bytes()) == (download_dir / "pic.png", b"\x89PNG data")
+
+
+async def test_download_of_a_gzip_encoded_response_is_complete(download_dir):
+    # Content-Length counts the compressed bytes on the wire; the saved file holds the decoded ones.
+    content = b"hello " * 1000
+    async with http_server(200, gzip.compress(content), "Content-Encoding: gzip\r\n") as base:
+        path = await 下载文件(f"{base}/files/notes.txt", "notes.txt")
+    assert path is not None and Path(path).read_bytes() == content
 
 
 async def test_failed_http_download_leaves_nothing_behind(download_dir):

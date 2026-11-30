@@ -99,6 +99,37 @@ async def test_keyword_trigger_ignores_a_trailing_attachment(napcat_adapter, tmp
     assert event.text == f"帮我 [文件:file={local}]"
 
 
+async def test_keyword_trigger_keeps_trailing_attachments_in_order(napcat_adapter, tmp_path):
+    first, second = tmp_path / "1.txt", tmp_path / "2.txt"
+    for local in (first, second):
+        local.write_text("x", encoding="utf-8")
+    h = await napcat_adapter(mention_patterns=["看看$"])
+    attachments = [media("file", f"https://example.invalid/{f.name}", path=str(f), size=1) for f in (first, second)]
+    [event] = await h.inbound(group_message(text("帮我看看"), *attachments))
+    assert event.text == f"帮我 [文件:file={first}] [文件:file={second}]"
+
+
+async def test_keyword_trigger_leaves_attachments_in_the_middle_intact(napcat_adapter, tmp_path, download_dir):
+    # The keyword is also in the image's file name: only the typed text loses it, and the tag shows the download.
+    source = tmp_path / "纳西妲.png"
+    source.write_bytes(b"x")
+    h = await napcat_adapter(mention_patterns=["纳西妲"])
+    image = media("image", source.as_uri(), name="纳西妲.png", size=1)
+    [event] = await h.inbound(group_message(text("纳西妲 看看"), image, text(" 这是谁")))
+    assert event.text == f"看看 [图片:file={download_dir / '纳西妲.png'}] 这是谁"
+
+
+async def test_keyword_trigger_ignores_leading_attachments_on_their_own_lines(napcat_adapter, tmp_path):
+    # The blank line between the images must not stop them from being set aside before ^ is matched.
+    first, second = tmp_path / "1.png", tmp_path / "2.png"
+    for local in (first, second):
+        local.write_bytes(b"x")
+    h = await napcat_adapter(mention_patterns=["^纳西妲[，,]?"])
+    images = [media("image", f"https://example.invalid/{f.name}", path=str(f), size=1) for f in (first, second)]
+    [event] = await h.inbound(group_message(images[0], text("\n"), images[1], text("\n纳西妲，这是谁")))
+    assert event.text == f"[图片:file={first}] [图片:file={second}] 这是谁"
+
+
 async def test_message_that_is_only_the_keyword_is_dropped(napcat_adapter):
     h = await napcat_adapter(mention_patterns=["^纳西妲$"])
     assert await h.inbound(group_message(text("纳西妲"))) == []

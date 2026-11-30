@@ -78,6 +78,19 @@ CQ说明2 = "点击下方表情快速授权：\n" + '\n'.join(
 # ]
 
 
+def 附件占位符(序号: int) -> str:
+    """正则文本里代替附件的占位符：一个 Unicode 私用区字符，聊天里基本打不出来，普通关键词也匹配不到。"""
+    return chr(0xE000 + 序号)
+
+
+def 填回附件(文本: str, 附件列: list[File]) -> str:
+    """把 附件占位符 换回附件现在的标签（下载过的就是本地路径）；占位符被正则删掉的附件补到末尾，不丢。"""
+    for 序号, 附件 in enumerate(附件列):
+        占位, 标签 = 附件占位符(序号), 附件.to_str().strip()
+        文本 = 文本.replace(占位, 标签) if 占位 in 文本 else f"{文本} {标签}"
+    return 文本.strip()
+
+
 class NapCat适配器(BasePlatformAdapter):
     """NapCat QQ 适配器 — 反向 WS 模式。"""
 
@@ -449,6 +462,7 @@ class NapCat适配器(BasePlatformAdapter):
         临时最终文本列: Mlist
         是私聊触发 = False
         正文本 = ""
+        中间附件: list[File] = []
         指令文本 = 指令文本列.to_str()
         if 指令文本.startswith(cfg.指令前缀):
             是指令 = True
@@ -464,7 +478,12 @@ class NapCat适配器(BasePlatformAdapter):
             while 正则列 and isinstance(正则列[0], File):  # 移除前后的附件，让正则更好判断
                 z.append(正则列.pop(0))
             while 正则列 and isinstance(正则列[-1], File):
-                y.append(正则列.pop(-1))
+                y.insert(0, 正则列.pop(-1))  # 从后往前取，插到前面才能保持原顺序
+            # 中间的附件换成占位符：附件标签下载后会变（url= => file=），匹配和删除都在这份不变的文本上做，删完再填回
+            for idx, i in enumerate(正则列):
+                if isinstance(i, File):
+                    正则列[idx] = Plain(f" {附件占位符(len(中间附件))} ")
+                    中间附件.append(i)
             正文本 = 正则列.to_str()
             for pat in cfg.正则编译列表:
                 if pat.search(正文本):
@@ -478,7 +497,7 @@ class NapCat适配器(BasePlatformAdapter):
         )
 
         if not 通过:
-            logger.debug(f"消息文本={正文本 or '(无文本内容)'}：未通过正则匹配，或没被艾特唤醒，或不是指令，丢弃")
+            logger.debug(f"消息文本={填回附件(正文本, 中间附件) or '(无文本内容)'}：未通过正则匹配，或没被艾特唤醒，或不是指令，丢弃")
             return
 
         # 通过了才下载
@@ -491,13 +510,14 @@ class NapCat适配器(BasePlatformAdapter):
             reply_text = reply.to_str()
             reply_id = reply.id
 
-        # get_all() 之后再替换
+        # get_all() 之后再填回附件，标签才是下载后的本地路径
         if patt and cfg.匹配后删除:
-            最正文本 = patt.sub("", 正文本).strip()
-            logger.debug(f"正则匹配后删除：{正文本} => {最正文本}")
+            原文本 = 填回附件(正文本, 中间附件)
+            最正文本 = 填回附件(patt.sub("", 正文本).strip(), 中间附件)
+            logger.debug(f"正则匹配后删除：{原文本} => {最正文本}")
             最终文本 = f"{z.to_str()} {最正文本} {y.to_str()}".strip()  # noqa
             if not (最终文本 or reply_text):
-                logger.warning(f"文本={正文本}，正则匹配删除后无任何内容，此消息将被丢弃")
+                logger.warning(f"文本={原文本}，正则匹配删除后无任何内容，此消息将被丢弃")
                 return
         elif 是指令:
             pf = cfg.指令前缀

@@ -31,8 +31,9 @@ def test_string_message_is_kept_unparsed():
     assert isinstance(part, Other)
 
 
-def test_event_without_segments_has_no_components():
-    assert 构建消息列({"message": []}) == []
+@pytest.mark.parametrize("message", [[], None])
+def test_event_without_segments_has_no_components(message):
+    assert 构建消息列({"message": message}) == []
 
 
 def test_rendering_does_not_double_spaces():
@@ -55,6 +56,12 @@ def test_other_components_render_their_ids():
     assert Face.from_data({"id": "66"}).to_str() == " [QQ表情:id=66] "
     assert Forward.from_data({"id": "fw1"}).to_str() == " [合并转发消息:query_id=fw1] "
     assert "dice" in Other.from_data({"type": "dice", "data": {}}).to_str()
+
+
+@pytest.mark.parametrize("kind, label", [("image", "图片"), ("video", "视频"), ("record", "语音"), ("file", "文件")])
+def test_media_renders_as_its_own_kind(kind, label):
+    [part] = 构建消息列([media(kind, "https://example.invalid/a")])
+    assert part.to_str() == f" [{label}:url=https://example.invalid/a] "
 
 
 def test_file_renders_its_local_path_once_on_disk(tmp_path):
@@ -89,6 +96,16 @@ async def test_file_over_the_limit_keeps_its_url(tmp_path, download_dir):
     part = File.from_data({"file": "big.bin", "url": source.as_uri(), "file_size": "2048"})
     await part.get()
     assert part.to_str() == f" [文件:url={source.as_uri()}] "
+    assert not download_dir.exists()
+
+
+async def test_media_uses_the_download_limit_of_its_kind(tmp_path, download_dir):
+    设置实例(None, Config({"download_limits": {"image": "1KB", "file": 0}}))
+    source = tmp_path / "big.jpg"
+    source.write_bytes(b"x" * 2048)
+    part = Image.from_data({"file": "big.jpg", "url": source.as_uri(), "file_size": "2048"})
+    await part.get()
+    assert part.to_str() == f" [图片:url={source.as_uri()}] "
     assert not download_dir.exists()
 
 
