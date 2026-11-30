@@ -75,6 +75,28 @@ async def test_download_keeps_only_the_base_name(tmp_path, download_dir):
     assert Path(await 下载文件(source.as_uri(), "../../escape.txt")) == download_dir / "escape.txt"
 
 
+@pytest.mark.parametrize("name", [None, "", "  "])
+async def test_download_without_a_name_takes_it_from_the_url(tmp_path, download_dir, name):
+    source = tmp_path / "pic.png"
+    source.write_bytes(b"x")
+    assert Path(await 下载文件(source.as_uri(), name)) == download_dir / "pic.png"
+
+
+@pytest.mark.parametrize("name, saved_as", [
+    ("a<b>c.txt", "a_b_c.txt"),
+    ("年度报告2026.pdf", "年度报告20.pdf"),
+    ("CON.txt", "_CON.txt"),
+    # Cutting the stem to six characters must not leave a trailing space or a bare device name.
+    ("hello world", "hello"),
+    ("NUL   x", "_NUL"),
+])
+async def test_download_saves_under_a_cleaned_short_name(tmp_path, download_dir, name, saved_as):
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"x")
+    path = Path(await 下载文件(source.as_uri(), name))
+    assert (path, path.read_bytes()) == (download_dir / saved_as, b"x")
+
+
 async def test_download_does_not_overwrite_an_existing_file(tmp_path, download_dir):
     source = tmp_path / "source.txt"
     source.write_bytes(b"new")
@@ -92,7 +114,6 @@ async def test_download_of_a_missing_local_file_fails(tmp_path, download_dir):
 
 @pytest.mark.parametrize("url, name", [
     ("", "a.txt"),
-    ("https://example.invalid/a.txt", ""),
     ("ftp://example.invalid/a.txt", "a.txt"),
     ("data:text/plain,hi", "a.txt"),
 ])

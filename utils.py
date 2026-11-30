@@ -131,13 +131,13 @@ class 简易LRU缓存(Generic[K, V]):
         return len(self.缓存字典)
 
 
-async def 下载文件(url: str, name: str) -> str | None:
+async def 下载文件(url: str, name: str | None = None) -> str | None:
     """下载文件到本地临时目录。
-
+    name 可选：不传或传空时从 URL 路径推断；仍无效则使用随机名。
     支持 http://、https://、file:// 三种协议。
     成功返回本地文件路径；任何失败（协议不支持、网络错误、文件不存在等）返回 None。
     """
-    if not url or not name:
+    if not url:
         return None
 
     try:
@@ -149,6 +149,43 @@ async def 下载文件(url: str, name: str) -> str | None:
     if scheme not in ("http", "https", "file"):
         return None
 
+    # ---- 文件名推断 + 清洗（内联）----
+    # name 可选：未传 / 空白时从 URL 路径推断
+    if name is None or not str(name).strip():
+        name = unquote(parsed.path).replace("\\", "/").rsplit("/", 1)[-1]
+
+    # 只取最后一段，防止路径穿越
+    raw = str(name or "").replace("\\", "/").rsplit("/", 1)[-1]
+
+    # Windows/Linux 通用非法字符 + 控制字符
+    raw = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw)
+
+    # 其它特殊符号统一替换为 _；保留中文、字母、数字、_ . - 和空格
+    raw = re.sub(r"[^\w.\- \u4e00-\u9fff]+", "_", raw, flags=re.UNICODE)
+
+    # 去掉首尾空白，以及 Windows 不允许的结尾空格/点
+    raw = raw.strip().rstrip(" .")
+
+    if not raw or raw in (".", ".."):
+        raw = uuid.uuid4().hex[:6]
+
+    suffix = Path(raw).suffix
+    if len(suffix) > 20:
+        suffix = ""
+
+    stem = raw[:-len(suffix)] if suffix else raw
+    # 截断后结尾可能又是空格/点（"hello world" => "hello "），再去一次
+    name = (stem.strip()[:6] + suffix).rstrip(" .") or uuid.uuid4().hex[:6]
+
+    # 避免 Windows 保留名：CON、NUL、COM1、LPT1 等；放在截断之后，截断可能截出保留名（"NUL   x" => "NUL"）
+    _保留名 = {
+        "CON", "PRN", "AUX", "NUL",
+        *[f"COM{i}" for i in range(1, 10)],
+        *[f"LPT{i}" for i in range(1, 10)],
+    }
+    if name.split(".", 1)[0].upper() in _保留名:
+        name = f"_{name}"
+
     # 临时目录：所有下载集中放一处，不存在则创建
     target_dir = Path(tempfile.gettempdir()) / "ntmp"
     try:
@@ -156,7 +193,6 @@ async def 下载文件(url: str, name: str) -> str | None:
     except OSError:
         return None
 
-    name = Path(name).name
     target = target_dir / name
     if target.exists():  # 避免并发/重名覆盖
         target = target_dir / f"{target.stem}_{uuid.uuid4().hex[:4]}{target.suffix}"
@@ -170,14 +206,17 @@ async def 下载文件(url: str, name: str) -> str | None:
             path_str = url2pathname(unquote(parsed.path))
             if parsed.netloc and parsed.netloc.lower() != "localhost":
                 path_str = f"//{parsed.netloc}{path_str}"
+
             src = Path(path_str)
             if not src.is_file():
                 logger.warning(f"下载文件失败：{url} => 源不存在或不是文件")
                 return None
+
             def _copy() -> str:
                 shutil.copyfile(src, target)
                 logger.debug(f"下载文件成功：{url} => {target}")
                 return str(target)
+
             return await asyncio.to_thread(_copy)
 
         # http / https：流式下载
@@ -195,8 +234,8 @@ async def 下载文件(url: str, name: str) -> str | None:
                         written += len(chunk)
 
                 if expected and written != expected:
-                    logger.warning(f"下载文件失败：{url} => {written}/{expected} 字节")
-                    return None
+                    logger.warning(f"下载文件失败：下载不完整，{url} => {written}/{expected} 字节")
+                    raise IOError(f"下载不完整：{written}/{expected} 字节")
 
         logger.debug(f"下载文件成功：{url} => {target}")
         return str(target)
@@ -208,6 +247,7 @@ async def 下载文件(url: str, name: str) -> str | None:
         except OSError:
             pass
         return None
+
 
 def 编译正则(正则列表:list[str]) -> list[re.Pattern]:
     compiled: list[re.Pattern] = []

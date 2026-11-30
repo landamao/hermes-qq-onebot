@@ -478,10 +478,7 @@ class NapCat适配器(BasePlatformAdapter):
         )
 
         if not 通过:
-            if 是指令:
-                logger.debug(f"消息文本={指令文本}：指令消息包含艾特其他人，丢弃")
-            else:
-                logger.debug(f"消息文本={正文本 or '(无文本内容)'}：消息未通过正则匹配，丢弃")
+            logger.debug(f"消息文本={正文本 or '(无文本内容)'}：未通过正则匹配，或没被艾特唤醒，或不是指令，丢弃")
             return
 
         # 通过了才下载
@@ -500,7 +497,7 @@ class NapCat适配器(BasePlatformAdapter):
             logger.debug(f"正则匹配后删除：{正文本} => {最正文本}")
             最终文本 = f"{z.to_str()} {最正文本} {y.to_str()}".strip()  # noqa
             if not (最终文本 or reply_text):
-                logger.warning(f"正则匹配删除后无内容，此消息将被丢弃")
+                logger.warning(f"文本={正文本}，正则匹配删除后无任何内容，此消息将被丢弃")
                 return
         elif 是指令:
             pf = cfg.指令前缀
