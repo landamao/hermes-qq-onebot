@@ -46,14 +46,16 @@ class ChatInfo:
     "320": "始终批准"
 }
 
-中文授权表 = {
+中文指令表 = {
     "批准": "approve",
     "批准一次": "approve",
     "会话批准": "approve session",
     "批准会话": "approve session",
     "一直批准": "approve always",
     "拒绝": "deny",
-    "取消": "cancel"
+    "取消": "cancel",
+    "状态": "status",
+    "上下文": "context"
 }
 # 只支持这些，其他用英文或贴表情，比如/always
 
@@ -483,8 +485,8 @@ class NapCat适配器(BasePlatformAdapter):
         if 是指令:
             pf = cfg.指令前缀
             t9 = 临时最终文本.removeprefix(pf).strip()
-            if t9 in 中文授权表:  # 精准命中
-                最终文本 = '/' + 中文授权表[t9]
+            if t9 in 中文指令表:  # 精准命中
+                最终文本 = '/' + 中文指令表[t9]
             elif pf == '/':
                 最终文本 = 临时最终文本
             else:

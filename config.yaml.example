@@ -30,7 +30,7 @@ allowed_groups: ""
 # 正则匹配唤醒
 # 群聊中匹配这些正则时自动响应，每个正则用 - 'xxx'，注意缩进，不支持逗号分割
 mention_patterns:
-    - '。。\s*'
+    - '。。\s*$'
 # 匹配后是否删除匹配的部分
 remove_matched: true
 
