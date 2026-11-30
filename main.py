@@ -421,7 +421,7 @@ class NapCat适配器(BasePlatformAdapter):
             raw_message=data,
         )
 
-        logger.info(f"快速授权，发给网关：{文本}")
+        logger.info(f"快速授权，发给网关：'{文本}'")
 
         self.授权消息记录.pop(被贴表情的消息ID, None)
 
@@ -570,9 +570,9 @@ class NapCat适配器(BasePlatformAdapter):
         )
 
         logger.info(
-            f"发送给网关：(Reply:{reply_text}) {最终文本}"
+            f"发送给网关：'(Reply:{reply_text}) {最终文本}'"
             if reply_text else
-            f"发给网关：{最终文本}"
+            f"发给网关：'{最终文本}'"
         )
 
         await self.handle_message(事件)

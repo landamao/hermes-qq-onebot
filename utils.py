@@ -1,5 +1,5 @@
 from __future__ import annotations
-import os, re, logging, httpx, asyncio, shutil, tempfile, uuid
+import os, re, logging, httpx, asyncio, shutil, tempfile, uuid, hashlib
 from pathlib import Path
 from typing import Literal
 from typing import Generic, TypeVar
@@ -7,9 +7,19 @@ from collections import OrderedDict
 from urllib.request import url2pathname
 from urllib.parse import unquote, urlparse
 
-__all__ = ["FileType", "打印", "编译正则", "logger", "简易LRU缓存", "下载文件", "LEVEL_MAP", "省略"]
+__all__ = [
+    "FileType", "默认后缀表", "打印", "编译正则", "logger",
+    "简易LRU缓存", "下载文件", "LEVEL_MAP", "省略", "文件MD5"
+]
 
 FileType  = Literal["图片", "语音", "视频", "文件"]
+默认后缀表:dict[FileType, str] = {
+    "图片": ".jpg",
+    "语音": ".mp3",
+    "视频": ".mp4",
+    "文件": ".bin"
+}
+
 
 RESET = "\033[0m"
 LEVEL_COLORS = {
@@ -192,16 +202,22 @@ async def 下载文件(url: str, name: str | None = None) -> str | None:
         target_dir.mkdir(parents=True, exist_ok=True)
     except OSError:
         return None
-
     target = target_dir / name
-    if target.exists():  # 避免并发/重名覆盖
-        target = target_dir / f"{target.stem}_{uuid.uuid4().hex[:4]}{target.suffix}"
-
-    块大小 = 64 * 1024
-    请求头 = {"User-Agent": "Mozilla/5.0 (compatible; FileDownloader/1.0)"}
-    超时 = httpx.Timeout(connect=10.0, read=60.0, write=60.0, pool=10.0)
-
     try:
+        if target.exists():  # 避免并发/重名覆盖
+            同内容 = False
+            if name:
+                try:
+                    同内容 = await asyncio.to_thread(文件MD5, target) == str(name).upper()
+                except OSError:
+                    同内容 = False
+            if 同内容:
+                return str(target)  # MD5 一样直接复用
+            target = target_dir / f"{target.stem}_{uuid.uuid4().hex[:4]}{target.suffix}"
+
+        块大小 = 64 * 1024
+        请求头 = {"User-Agent": "Mozilla/5.0 (compatible; FileDownloader/1.0)"}
+        超时 = httpx.Timeout(connect=10.0, read=60.0, write=60.0, pool=10.0)
         if scheme == "file":
             path_str = url2pathname(unquote(parsed.path))
             if parsed.netloc and parsed.netloc.lower() != "localhost":
@@ -266,3 +282,11 @@ def 编译正则(正则列表:list[str]) -> list[re.Pattern]:
 def 省略(s, length:int=50):
     s = str(s)
     return s[:length] + '...' if len(s) > length else s
+
+def 文件MD5(file_path, chunk_size=8192, upper=True):
+    md5 = hashlib.md5()
+    with open(file_path, "rb") as f:
+        while chunk := f.read(chunk_size):
+            md5.update(chunk)
+    digest = md5.hexdigest()
+    return digest.upper() if upper else digest

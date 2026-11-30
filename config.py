@@ -33,7 +33,7 @@ def 加载YAML(文本: str):
 
 class Config:
 
-    def __init__(self, config: dict):
+    def __init__(self, config: dict | None = None):
         self_dir = Path(__file__).parent.absolute()
         config_file = self_dir / "config.yaml"
         if config_file.is_file():
@@ -42,7 +42,7 @@ class Config:
             if not isinstance(cfg, dict):
                 raise ValueError(f"{config_file} 顶层必须是键值对形式（键: 值），实际是 {type(cfg).__name__}")
         else:
-            cfg = config
+            cfg = config or {}
 
         def 环境变量(键:str, 默认值=None):
             环键 = f"napcat_{键}".upper()

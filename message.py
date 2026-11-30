@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from abc import ABC, abstractmethod
 from typing import Any
 
-from .utils import 下载文件, FileType, logger
+from .utils import 下载文件, FileType, logger, 默认后缀表
 from .ws import WS
 from .config import Config
 
@@ -25,12 +25,6 @@ def 设置实例(ws: WS, cfg: Config):
     _cfg = cfg
 
 
-默认后缀表 = {
-    "图片": ".jpg",
-    "语音": ".mp3",
-    "视频": ".mp4",
-    "文件": ".bin"
-}
 
 
 class 消息组件(ABC):
@@ -81,8 +75,7 @@ class File(消息组件):
             return
         if Path(self.path).is_file():
             return
-        path = await 下载文件(self.url, name=(self.name or (uuid.uuid4().hex + 默认后缀表[self.显示名称]))[-8:])
-        # data.get("file")里的文件名是文件的MD5值，保留太长没有意义
+        path = await 下载文件(self.url, name=self.name or (uuid.uuid4().hex + 默认后缀表[self.显示名称]))
         if path:
             self.path = path
         return
