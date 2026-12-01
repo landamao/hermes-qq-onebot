@@ -275,6 +275,7 @@ class NapCat适配器(BasePlatformAdapter):
 
         self.会话信息缓存: 简易LRU缓存[str, ChatInfo] = 简易LRU缓存(最大容量=2000)
         self.授权消息记录: 简易LRU缓存[str, str] = 简易LRU缓存(最大容量=200)
+        self.hermes消息: 简易LRU缓存[str, None] = 简易LRU缓存()
         self.通过该消息 = self.cfg.通过该用户
         设置实例(self.ws, self.cfg)
 
@@ -440,23 +441,33 @@ class NapCat适配器(BasePlatformAdapter):
             logger.warning(f"未解析到任何信息，此消息将被丢弃，raw={data}")
             return
         艾特了自己 = False
+        艾特了他人 = False
         reply:Reply|None = None
         指令文本列 = Mlist()
         for idx, i in enumerate(组件列表):
             if isinstance(i, Text):
                 指令文本列.append(i)
-            if isinstance(i, At) and i.艾特自己:
-                艾特了自己 = True
+            if isinstance(i, At):
+                if i.艾特自己:
+                    艾特了自己 = True
+                else:
+                    艾特了他人 = True
             elif isinstance(i, Reply):
                 reply = i  # 一个消息只会有一个回复组件
                 组件列表 = 组件列表.copy()
                 del 组件列表[idx]  # 删掉Reply，网关的Reply需要单独传入
 
         是指令 = False
-        await 指令文本列.get_all()  # 先把艾特的get了，否则已经to_str了仍然不显示名字，由于昵称有缓存，所以问题不大
         z0 = 指令文本列 and 指令文本列[0]
         if isinstance(z0, At) and z0.艾特自己:
             del 指令文本列[0]  # 去掉第一个艾特自己，通常我们会 @机器人 /help
+        if 艾特了自己 and (not 艾特了他人) and len(组件列表) > 1:
+            for idx, i in enumerate(组件列表):
+                if isinstance(i, Text):
+                    if isinstance(i, At) and i.艾特自己:
+                        del 组件列表[idx]  # 如果第一个文本组件是艾特自己且没有其他人，那就去掉，夹在文本中间的艾特不去掉
+                    break
+        await 指令文本列.get_all()  # 先把艾特的get了，否则已经to_str了仍然不显示名字，由于昵称有缓存，所以问题不大
         正则通过 = False
         patt = None
         临时最终文本列: Mlist
@@ -464,11 +475,15 @@ class NapCat适配器(BasePlatformAdapter):
         正文本 = ""
         中间附件: list[File] = []
         指令文本 = 指令文本列.to_str()
+        引用回复 = False
         if 指令文本.startswith(cfg.指令前缀):
             是指令 = True
             临时最终文本列 = 指令文本列
         elif (not event.is_group) and cfg.私聊总是触发:
             是私聊触发 = True
+            临时最终文本列 = 组件列表
+        elif 艾特了自己 and reply and reply.id in self.hermes消息:
+            引用回复 = True
             临时最终文本列 = 组件列表
         else:
             临时最终文本列 = 组件列表
@@ -492,7 +507,7 @@ class NapCat适配器(BasePlatformAdapter):
                     break
 
         通过 = bool(
-            是私聊触发 or 是指令
+            是私聊触发 or 是指令 or 引用回复
             or (艾特了自己 and cfg.艾特触发) or 正则通过
         )
 
@@ -511,7 +526,11 @@ class NapCat适配器(BasePlatformAdapter):
             reply_id = reply.id
 
         # get_all() 之后再填回附件，标签才是下载后的本地路径
-        if patt and cfg.匹配后删除:
+        if 引用回复:
+            最终文本 = 临时最终文本列.to_str()
+            logger.info(f"消息文本='{最终文本}'：引用并艾特了Hermes的消息，触发唤醒")
+            reply_text = 省略(reply_text)
+        elif patt and cfg.匹配后删除:
             原文本 = 填回附件(正文本, 中间附件)
             最正文本 = 填回附件(patt.sub("", 正文本).strip(), 中间附件)
             logger.debug(f"正则匹配后删除：{原文本} => {最正文本}")
@@ -641,21 +660,25 @@ class NapCat适配器(BasePlatformAdapter):
             结果 = Result(success=False, message=str(msg))
         t2 = 省略(text, 10)
         if 结果.success:
+            msg_id = 结果.message_id
+            if msg_id:
+                self.hermes消息[msg_id] = None
             logger.debug(f"发送完成：{t2} => {结果.data or '(无data)'}")
-            if 需要授权:
-                async def 贴授权表情():
-                    try:
-                        msg_id = 结果.message_id
-                        if msg_id:
-                            self.授权消息记录[msg_id] = text
-                            for eid in 表情ID授权:
-                                if eid == "324" and "/approve session" not in text:
-                                    continue  # 有些没有 /approve session 的
-                                await asyncio.sleep(random.randint(10, 40) / 100)
-                                await self.ws.贴表情(msg_id=msg_id, face_id=eid)
-                    except Exception as e:
-                        logger.warning(f"贴表情发生错误：{e}", exc_info=True)
-                self.ws.添加任务(贴授权表情())
+            async def 贴表情():
+                try:
+                    if 需要授权:
+                        self.授权消息记录[msg_id] = text
+                        for eid in 表情ID授权:
+                            if eid == "324" and "/approve session" not in text:
+                                continue  # 有些没有 /approve session 的
+                            await asyncio.sleep(random.randint(10, 40) / 100)
+                            await self.ws.贴表情(msg_id=msg_id, face_id=eid)
+                    elif self.cfg.贴表情列表:
+                        await self.ws.贴表情(msg_id=msg_id, face_id=self.cfg.随机表情())
+                except Exception as e:
+                    logger.warning(f"贴表情发生错误：{e}", exc_info=True)
+            if msg_id and (需要授权 or self.cfg.贴表情列表):
+                self.ws.添加任务(贴表情())
         else:
             logger.error(f"发送消息失败：{t2} => {结果.raw}")
 

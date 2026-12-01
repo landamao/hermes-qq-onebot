@@ -11,10 +11,19 @@ BOT_CARD = {"get_group_member_info": {"card": BOT_NAME}}
 async def test_group_mention_is_dispatched(napcat_adapter):
     h = await napcat_adapter(BOT_CARD)
     [event] = await h.inbound(group_message(at(BOT_ID), text(" 你好"), message_id=77))
-    assert (event.text, event.message_id) == (f"@{BOT_NAME}(myself) 你好", "77")
+    assert (event.text, event.message_id) == ("你好", "77")
     source = event.source
     assert (source.chat_id, source.chat_type, source.chat_name) == (GROUP_CHAT, "group", "测试群")
     assert (source.user_id, source.user_name) == (USER, "群友")
+
+
+async def test_mention_after_a_leading_attachment_is_still_stripped(napcat_adapter, tmp_path):
+    local = tmp_path / "1.png"
+    local.write_bytes(b"x")
+    image = media("image", "https://example.invalid/1.png", path=str(local), size=1)
+    h = await napcat_adapter(BOT_CARD)
+    [event] = await h.inbound(group_message(image, at(BOT_ID), text(" 你好")))
+    assert event.text == f"[图片:file={local}] 你好"
 
 
 async def test_events_pushed_by_napcat_reach_the_gateway(napcat_adapter):
@@ -156,7 +165,7 @@ async def test_attachment_is_downloaded_before_dispatch(napcat_adapter, tmp_path
 async def test_reply_is_passed_as_reply_context(napcat_adapter):
     h = await napcat_adapter({**BOT_CARD, "get_msg": {"message": [text("原来的话")]}})
     [event] = await h.inbound(group_message(reply(42), at(BOT_ID), text(" 什么意思")))
-    assert event.text == f"@{BOT_NAME}(myself) 什么意思"
+    assert event.text == "什么意思"
     assert event.reply_to_message_id == "42"
     assert "原来的话" in event.reply_to_text
 
