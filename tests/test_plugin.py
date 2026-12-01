@@ -28,7 +28,7 @@ def test_tools_are_offered_once_an_adapter_exists(napcat_platform):
     from gateway.config import PlatformConfig
     [check] = {tool["check_fn"] for tool in napcat_platform.tools}
     assert check() is False
-    napcat_platform.platform["adapter_factory"](PlatformConfig(enabled=True, extra={"allowed_qqs": USER, "ws_port": 0}))
+    napcat_platform.platform["adapter_factory"](PlatformConfig(enabled=True, extra={"allowed_qqs": USER}))
     assert check() is True
 
 

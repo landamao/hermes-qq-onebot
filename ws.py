@@ -131,15 +131,17 @@ class WS:
 
     async def 停止(self) -> None:
         """停止服务端并清理资源。"""
+        服务端 = self.服务端
+        self.服务端 = None  # 先清掉：停止期间和之后的调用直接返回失败
+        self.客户端已连接.set()  # 唤醒还在等 NapCat 连上的调用，它们醒来看到服务端已停止就返回
         if self.ws连接实例:
             try:
                 await self.ws连接实例.close()
             except Exception:
                 pass
-        if self.服务端:
-            self.服务端.close()
-            await self.服务端.wait_closed()
-            self.服务端 = None
+        if 服务端:
+            服务端.close()
+            await 服务端.wait_closed()
 
         for 任务 in list(self.后台任务集合):
             任务.cancel()
@@ -215,7 +217,19 @@ class WS:
     def 添加任务(self, fc:Coroutine):
         任务 = asyncio.create_task(fc)
         self.后台任务集合.add(任务)
-        任务.add_done_callback(self.后台任务集合.discard)
+        任务.add_done_callback(self.后台任务结束)
+
+    def 后台任务结束(self, 任务: asyncio.Task) -> None:
+        """移出任务集合，任务里没处理的异常记到插件日志。
+
+        没人取的异常 asyncio 只会在任务被回收时，用它自己的日志报一句 "Task exception was never retrieved"。
+        """
+        self.后台任务集合.discard(任务)
+        if 任务.cancelled():
+            return
+        异常 = 任务.exception()
+        if 异常 is not None:
+            logger.error(f"反向WS后台任务错误: {异常}", exc_info=异常)
 
     @staticmethod
     def 触发回调(回调: Callable[[], None] | None) -> None:
@@ -249,6 +263,9 @@ class WS:
         """解析并分发 WebSocket 消息。"""
         try:
             data = json.loads(raw)
+            if not isinstance(data, dict):
+                logger.debug(f"反向WS: 非JSON对象消息: {raw[:200]}")
+                return
             if "echo" in data:
                 self.处理echo响应(data)
             elif data.get("post_type") == "meta_event":
@@ -292,15 +309,19 @@ class WS:
             return Result(success=False, message=str(e))
 
     async def _调用API(self, 动作: str, 参数: dict, 超时秒数: float) -> Result:
-        """调用API 的实际执行部分，只在服务端循环上跑。"""
+        """调用API 的实际执行部分，只在服务端循环上跑；等连接、发送、等响应合计不超过 超时秒数。"""
+        截止时间 = asyncio.get_running_loop().time() + 超时秒数
         # 反向 WS 的 listener 在听不代表 NapCat 已连上。启动通知或首条消息可能
         # 比客户端早到，这里先等一小段时间，避免直接撞上“WebSocket 未连接”。
-        if not self.已连接:
+        # 停止() 会唤醒这个等待；从别的循环转过来的调用可能停止后才开始跑，就不用等了。
+        if not self.已连接 and self.服务端 is not None:
             等待秒数 = min(self.等待连接秒数, 超时秒数)
             try:
                 await asyncio.wait_for(self.客户端已连接.wait(), timeout=等待秒数)
             except asyncio.TimeoutError:
                 return Result(success=False, message="NapCat 客户端未连接")
+        if self.服务端 is None:
+            return Result(success=False, message="反向WS服务端已停止")
 
         ws连接 = self.ws连接实例
         if ws连接 is None or not self.已连接:
@@ -319,8 +340,10 @@ class WS:
         self.待响应的[回显标识] = future
 
         try:
-            await ws连接.send(数据包)
-            return await asyncio.wait_for(future, timeout=超时秒数)
+            # NapCat 不读数据时，send 会一直等写缓冲腾出空间，所以发送也要算在超时里
+            async with asyncio.timeout_at(截止时间):
+                await ws连接.send(数据包)
+                return await future
         except asyncio.TimeoutError:
             return Result(success=False, message=f"WebSocket 调用「{动作}」超时未响应")
         except websockets.exceptions.ConnectionClosed as e:
@@ -331,7 +354,7 @@ class WS:
     def 处理echo响应(self, 数据: dict) -> None:
         """处理 WebSocket 返回的带 echo 的响应。"""
         回显标识 = 数据.get("echo")
-        if not 回显标识:
+        if not isinstance(回显标识, str) or not 回显标识:  # 发出去的 echo 都是字符串，别的不是回给我们的
             return
         future = self.待响应的.pop(回显标识, None)
         if future and not future.done():

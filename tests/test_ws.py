@@ -1,11 +1,57 @@
 """ws: the reverse-WebSocket server NapCat dials, and OneBot API calls over it."""
 import asyncio
+import logging
+from concurrent.futures import Future
+from threading import Thread
 
 import pytest
 
+from hermes_qq_onebot.utils import logger
 from hermes_qq_onebot.ws import Result
 from onebot_fakes import (
     BOT_ID, BOT_NAME, GROUP, STRANGER, USER, async_wait_until, failed, heartbeat, private_message, text)
+
+
+@pytest.fixture
+def plugin_errors(caplog, monkeypatch):
+    """Messages the plugin logs at ERROR or above. Its logger doesn't propagate, so caplog can't see it otherwise."""
+    monkeypatch.setattr(logger, "propagate", True)
+    return lambda: [r.getMessage() for r in caplog.records if r.name == logger.name and r.levelno >= logging.ERROR]
+
+
+@pytest.fixture(params=[False, True], ids=["normal-loop", "debug-loop"])
+async def tool_loop(request):
+    """An event loop running on another thread, standing in for the one Hermes runs an async tool on.
+
+    In debug mode asyncio raises when another thread schedules work on the loop without call_soon_threadsafe.
+    """
+    ready = Future()
+
+    async def run():
+        shutdown = asyncio.Event()
+        ready.set_result((asyncio.get_running_loop(), shutdown))
+        await shutdown.wait()
+
+    thread = Thread(target=lambda: asyncio.run(run(), debug=request.param))
+    thread.start()
+    loop, shutdown = await asyncio.wrap_future(ready)
+    try:
+        yield loop
+    finally:
+        loop.call_soon_threadsafe(shutdown.set)
+        await asyncio.to_thread(thread.join)
+
+
+def tool_call(loop, ws, action="get_status", *, timeout=10, started=None):
+    """Call 调用API on ``loop`` as a tool would; ``started`` is set once the call begins there."""
+    caller = asyncio.get_running_loop()
+
+    async def invoke():
+        if started is not None:
+            caller.call_soon_threadsafe(started.set)
+        return await ws.调用API(action, {}, 超时秒数=timeout)
+
+    return asyncio.wrap_future(asyncio.run_coroutine_threadsafe(invoke(), loop))
 
 
 async def test_login_identifies_the_bot(onebot):
@@ -47,13 +93,15 @@ async def test_events_reach_the_handler(onebot):
     assert link.events == [event]
 
 
-async def test_malformed_frames_are_skipped(onebot):
+async def test_malformed_frames_are_skipped(onebot, plugin_errors):
     link = await onebot()
-    await link.napcat.push("not json")
+    for frame in ("not json", "null", "[]"):
+        await link.napcat.push(frame)
     await link.napcat.push(private_message(text("after")))
     await async_wait_until(lambda: link.events)
     assert [event["message"] for event in link.events] == [[text("after")]]
     assert link.ws.已连接
+    assert plugin_errors() == []
 
 
 async def test_handler_errors_do_not_drop_the_connection(ws_server, napcat_client):
@@ -92,6 +140,16 @@ async def test_responses_are_matched_by_echo(onebot):
     assert link.ws.待响应的 == {}
 
 
+async def test_responses_with_an_echo_that_is_not_ours_are_ignored(onebot, plugin_errors):
+    link = await onebot({"get_status": None})
+    call = asyncio.create_task(link.ws.调用API("get_status", {}))
+    request, = await link.napcat.wait_for_requests("get_status", 1)
+    await link.napcat.push({"status": "ok", "retcode": 0, "data": {}, "echo": ["not", "ours"]})
+    await link.napcat.answer(request, {"online": True})
+    assert (await call).data == {"online": True}
+    assert plugin_errors() == []
+
+
 async def test_call_from_another_event_loop_returns_once_answered(onebot):
     """Hermes runs async tool handlers on a worker thread's own event loop, not on the gateway's."""
     link = await onebot({"get_status": {"online": True}})
@@ -114,6 +172,46 @@ async def test_waiting_from_another_event_loop_does_not_break_later_waits(ws_ser
     assert (await call).success
 
 
+async def test_tool_call_waits_for_napcat_to_connect(ws_server, napcat_client, tool_loop):
+    server = await ws_server()
+    started = asyncio.Event()
+    call = tool_call(tool_loop, server.ws, started=started)
+    await asyncio.wait_for(started.wait(), 2)
+    await napcat_client(server.ws, {"get_status": {"online": True}}).start()
+    result = await asyncio.wait_for(call, 2)
+    assert (result.success, result.data) == (True, {"online": True})
+
+
+async def test_pending_tool_call_fails_when_napcat_drops(onebot, tool_loop):
+    link = await onebot({"get_status": None})
+    call = tool_call(tool_loop, link.ws)
+    await link.napcat.wait_for_calls("get_status", 1)
+    await link.napcat.close()
+    result = await asyncio.wait_for(call, 2)
+    assert not result.success and "断开" in result.message
+    assert link.ws.待响应的 == {}
+
+
+async def test_cancelling_a_tool_call_drops_its_pending_response(onebot, tool_loop):
+    link = await onebot({"get_status": None})
+    call = tool_call(tool_loop, link.ws)
+    request, = await link.napcat.wait_for_requests("get_status", 1)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    await async_wait_until(lambda: not link.ws.待响应的)
+    # A late answer to the cancelled call must not break the next one.
+    await link.napcat.answer(request, {})
+    assert (await asyncio.wait_for(tool_call(tool_loop, link.ws, "get_version_info"), 2)).success
+
+
+async def test_unanswered_tool_call_times_out(onebot, tool_loop):
+    link = await onebot({"get_status": None})
+    result = await asyncio.wait_for(tool_call(tool_loop, link.ws, timeout=0.05), 2)
+    assert not result.success and "超时" in result.message
+    assert link.ws.待响应的 == {}
+
+
 async def test_large_responses_keep_the_connection(onebot):
     members = [{"user_id": i, "nickname": "群友" * 20} for i in range(6000)]  # well over 1 MiB of JSON
     link = await onebot({"get_group_member_list": members})
@@ -124,6 +222,23 @@ async def test_large_responses_keep_the_connection(onebot):
 async def test_unanswered_call_times_out(onebot):
     link = await onebot({"get_status": None})
     result = await link.ws.调用API("get_status", {}, 超时秒数=0.05)
+    assert not result.success and "超时" in result.message
+    assert link.ws.待响应的 == {}
+
+
+async def test_timeout_also_covers_a_stalled_send(onebot, monkeypatch):
+    """send waits for room in the write buffer, which stalls while NapCat isn't reading."""
+    link = await onebot()
+    sending = asyncio.Event()
+
+    async def stalled_send(data):
+        sending.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(link.ws.ws连接实例, "send", stalled_send)
+    call = asyncio.create_task(link.ws.调用API("get_status", {}, 超时秒数=0.05))
+    await asyncio.wait_for(sending.wait(), 2)
+    result = await asyncio.wait_for(call, 2)
     assert not result.success and "超时" in result.message
     assert link.ws.待响应的 == {}
 
@@ -163,6 +278,15 @@ async def test_second_client_is_turned_away_while_the_first_is_online(ws_server,
     assert await second.wait_closed() == 1008
     result = await server.ws.调用API("get_status", {})
     assert (result.data, second.requests) == ({"client": "first"}, [])
+
+
+async def test_only_one_of_two_simultaneous_clients_is_admitted(ws_server, napcat_client):
+    server = await ws_server()
+    clients = [napcat_client(server.ws) for _ in range(2)]
+    await asyncio.gather(*(client.start() for client in clients))
+    await async_wait_until(lambda: any(client.conn.close_code == 1008 for client in clients))
+    assert sum(client.conn.close_code is None for client in clients) == 1
+    assert (await server.ws.调用API("get_status", {})).success
 
 
 async def test_unresponsive_connection_keeps_its_slot_and_pending_calls(ws_server, napcat_client):
@@ -224,11 +348,39 @@ async def test_failing_callback_does_not_drop_the_connection(ws_server, napcat_c
     assert server.ws.已连接
 
 
+async def test_background_task_errors_are_logged(ws_server, plugin_errors):
+    server = await ws_server()
+
+    async def fail():
+        raise RuntimeError("贴表情失败")
+
+    server.ws.添加任务(fail())
+    await async_wait_until(lambda: not server.ws.后台任务集合)
+    assert plugin_errors() == ["反向WS后台任务错误: 贴表情失败"]
+
+
 async def test_stop_closes_the_napcat_connection(onebot):
     link = await onebot()
     await link.ws.停止()
     assert await link.napcat.wait_closed() == 1000
     assert not link.ws.已连接
+
+
+@pytest.mark.parametrize("connected", [False, True], ids=["waiting-for-napcat", "awaiting-response"])
+async def test_stop_ends_calls_in_progress(ws_server, napcat_client, connected):
+    server = await ws_server()
+    if connected:
+        napcat = napcat_client(server.ws, {"get_status": None})
+        await napcat.start()
+        await napcat.wait_for_calls("get_login_info", 1)
+    call = asyncio.create_task(server.ws.调用API("get_status", {}))
+    if connected:
+        await napcat.wait_for_calls("get_status", 1)
+    else:
+        await asyncio.sleep(0)  # the call starts waiting for NapCat
+    await server.ws.停止()
+    assert not (await asyncio.wait_for(call, 2)).success
+    assert (server.ws.待响应的, server.ws.后台任务集合) == ({}, set())
 
 
 async def test_message_requests(onebot):

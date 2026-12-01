@@ -55,7 +55,7 @@ class Config:
         # ws连接
         self.ws_host = str(环境变量("ws_host", "127.0.0.1")).strip()
         self.ws_port = int(环境变量("ws_port", 16700))
-        if not (1 < self.ws_port <= 65535):
+        if not (1 <= self.ws_port <= 65535):
             raise ValueError(f"反向ws端口设置错误，端口={self.ws_port}不合法，端口值应该在1~65535之间的一个整数")
         self.ws_token = str(环境变量("ws_token", "")).strip()
 

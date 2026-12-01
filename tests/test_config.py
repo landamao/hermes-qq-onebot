@@ -57,6 +57,17 @@ def test_ws_settings_are_trimmed(monkeypatch):
     assert (cfg.ws_host, cfg.ws_port, cfg.ws_token) == ("0.0.0.0", 6701, "s3cret")
 
 
+@pytest.mark.parametrize("port", [1, 65535])
+def test_ws_port_range_is_inclusive(port):
+    assert Config({"ws_port": port}).ws_port == port
+
+
+@pytest.mark.parametrize("port", [0, 65536, -1])
+def test_ws_port_outside_the_range_is_rejected(port):
+    with pytest.raises(ValueError, match="1~65535"):
+        Config({"ws_port": port})
+
+
 @pytest.mark.parametrize("value, expected", [
     ("512KB", 512 * 1024), ("512k", 512 * 1024), ("20MB", 20 * MB), ("1.5m", 1.5 * MB),
     ("2GB", 2 * 1024 * MB), ("2048B", 2048), ("5", 5 * MB), (30, 30 * MB),

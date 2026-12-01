@@ -158,13 +158,19 @@ def napcat_platform(monkeypatch) -> RecordingContext:
 
 @pytest.fixture
 def make_adapter(napcat_platform):
-    """Build a NapCat适配器 from ``extra`` settings; by default USER and GROUP are allowed."""
+    """Build a NapCat适配器 from ``extra`` settings; by default USER and GROUP are allowed.
+
+    Config only accepts ports 1-65535, so the WS server is pointed at port 0 afterwards: connecting binds a free
+    port instead of the default one, which a real Hermes on this machine may be using.
+    """
     from gateway.config import PlatformConfig
 
     def factory(**extra):
-        settings = {"allowed_qqs": USER, "allowed_groups": GROUP, "ws_port": 0}
+        settings = {"allowed_qqs": USER, "allowed_groups": GROUP}
         settings.update(extra)
-        return main_module.NapCat适配器(PlatformConfig(enabled=True, extra=settings))
+        adapter = main_module.NapCat适配器(PlatformConfig(enabled=True, extra=settings))
+        adapter.ws.端口 = 0
+        return adapter
 
     return factory
 
