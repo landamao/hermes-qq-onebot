@@ -30,6 +30,15 @@ async def test_bad_or_missing_token_is_rejected(ws_server, napcat_client, token)
     assert (server.ws.已连接, napcat.requests) == (False, [])
 
 
+async def test_non_ascii_token_is_checked_like_any_other(ws_server, napcat_client):
+    server = await ws_server(token="令牌")
+    wrong = napcat_client(server.ws, token="wrong")
+    await wrong.start()
+    assert await wrong.wait_closed() == 1008
+    await napcat_client(server.ws, token="令牌").start()
+    await async_wait_until(lambda: server.ws.bot_id is not None)
+
+
 async def test_events_reach_the_handler(onebot):
     link = await onebot()
     event = private_message(text("hi"))
@@ -83,6 +92,35 @@ async def test_responses_are_matched_by_echo(onebot):
     assert link.ws.待响应的 == {}
 
 
+async def test_call_from_another_event_loop_returns_once_answered(onebot):
+    """Hermes runs async tool handlers on a worker thread's own event loop, not on the gateway's."""
+    link = await onebot({"get_status": {"online": True}})
+
+    def on_worker_loop():
+        return asyncio.run(link.ws.调用API("get_status", {}, 超时秒数=4))
+
+    result = await asyncio.wait_for(asyncio.to_thread(on_worker_loop), 2)
+    assert (result.success, result.data) == (True, {"online": True})
+
+
+async def test_waiting_from_another_event_loop_does_not_break_later_waits(ws_server, napcat_client):
+    server = await ws_server()
+    server.ws.等待连接秒数 = 0.05
+    offline = await asyncio.to_thread(asyncio.run, server.ws.调用API("get_status", {}))
+    assert "未连接" in offline.message
+    server.ws.等待连接秒数 = 5
+    call = asyncio.create_task(server.ws.调用API("get_status", {}))
+    await napcat_client(server.ws, {"get_status": {"online": True}}).start()
+    assert (await call).success
+
+
+async def test_large_responses_keep_the_connection(onebot):
+    members = [{"user_id": i, "nickname": "群友" * 20} for i in range(6000)]  # well over 1 MiB of JSON
+    link = await onebot({"get_group_member_list": members})
+    result = await link.ws.调用API("get_group_member_list", {"group_id": GROUP})
+    assert (result.success, len(result.data), link.ws.已连接) == (True, 6000, True)
+
+
 async def test_unanswered_call_times_out(onebot):
     link = await onebot({"get_status": None})
     result = await link.ws.调用API("get_status", {}, 超时秒数=0.05)
@@ -115,17 +153,53 @@ async def test_call_waits_for_napcat_to_connect(ws_server, napcat_client):
     assert (result.success, result.data) == (True, {"online": True})
 
 
-async def test_reconnect_takes_over_from_the_old_connection(ws_server, napcat_client):
+async def test_second_client_is_turned_away_while_the_first_is_online(ws_server, napcat_client):
+    server = await ws_server()
+    first = napcat_client(server.ws, {"get_status": {"client": "first"}})
+    await first.start()
+    await first.wait_for_calls("get_login_info", 1)
+    second = napcat_client(server.ws, {"get_status": {"client": "second"}})
+    await second.start()
+    assert await second.wait_closed() == 1008
+    result = await server.ws.调用API("get_status", {})
+    assert (result.data, second.requests) == ({"client": "first"}, [])
+
+
+async def test_unresponsive_connection_keeps_its_slot_and_pending_calls(ws_server, napcat_client):
+    server = await ws_server()
+    seen = []
+    server.ws.连接回调 = lambda: seen.append("connected")
+    server.ws.断开回调 = lambda: seen.append("disconnected")
+    stale = napcat_client(server.ws, {"get_status": None})
+    await stale.start()
+    await stale.wait_for_calls("get_login_info", 1)
+    connection = server.ws.ws连接实例
+    pending = asyncio.create_task(server.ws.调用API("get_status", {}))
+    request, = await stale.wait_for_requests("get_status", 1)
+    stale.conn.transport.pause_reading()  # even an unresponsive connection keeps its slot until it closes
+    try:
+        fresh = napcat_client(server.ws, {"get_status": {"client": "fresh"}})
+        await fresh.start()
+        assert await asyncio.wait_for(fresh.wait_closed(), 2) == 1008
+        assert server.ws.ws连接实例 is connection
+        assert server.ws.客户端已连接.is_set()
+        assert not pending.done()
+        assert (seen, fresh.requests) == (["connected"], [])
+    finally:
+        stale.conn.transport.resume_reading()
+    await stale.answer(request, {"client": "stale"})
+    assert (await asyncio.wait_for(pending, 5)).data == {"client": "stale"}
+
+
+async def test_napcat_can_reconnect_after_disconnecting(ws_server, napcat_client):
     server = await ws_server()
     old = napcat_client(server.ws)
     await old.start()
-    await async_wait_until(lambda: server.ws.已连接)
+    await old.wait_for_calls("get_login_info", 1)
+    await old.close()
     new = napcat_client(server.ws, {"get_status": {"client": "new"}})
     await new.start()
     await new.wait_for_calls("get_login_info", 1)
-    await old.close()
-    # websockets forgets a connection only after its handler, and the plugin's cleanup, returned.
-    await async_wait_until(lambda: len(server.ws.服务端.handlers) == 1)
     result = await server.ws.调用API("get_status", {})
     assert (server.ws.已连接, result.data) == (True, {"client": "new"})
 
@@ -217,3 +291,8 @@ def test_result_from_a_failed_response():
 def test_result_keeps_list_data():
     result = Result.from_dict({"status": "ok", "retcode": 0, "data": [{"group_id": 1}]})
     assert (result.success, result.data, result.message_id) == (True, [{"group_id": 1}], "")
+
+
+def test_result_items_read_fields_then_the_raw_response():
+    result = Result.from_dict({"status": "ok", "retcode": 0, "data": {"message_id": 7}})
+    assert (result["success"], result["message_id"], result["retcode"]) == (True, "7", 0)

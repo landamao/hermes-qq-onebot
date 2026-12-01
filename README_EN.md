@@ -293,6 +293,8 @@ Set up reverse WS connection in NapCat's config:
 ```
 
 > If you configured `access_token`, NapCat must also set the same token.
+>
+> Only one client is served at a time: until the existing connection disconnects, every new connection is closed (code 1008, reason 「已有客户端连接」). A new connection never triggers a liveness probe or replaces the existing connection. To switch clients, manually disconnect the old client before connecting the new one.
 
 ---
 

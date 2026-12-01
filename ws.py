@@ -1,11 +1,14 @@
 from __future__ import annotations
 import os, time, json, hmac, random, asyncio, websockets
-from typing import Callable, Any, Coroutine
+from typing import Callable, Any, Coroutine, TypeVar
 from dataclasses import dataclass, field, asdict
 from urllib.parse import parse_qs, urlparse
 from websockets.asyncio.server import ServerConnection
+from websockets.protocol import State
 
 from .utils import 打印, logger, 简易LRU缓存, 省略
+
+T = TypeVar("T")
 
 
 @dataclass
@@ -25,7 +28,7 @@ class Result:
         return self.__dict__.get(key, self.raw.get(key, default))
 
     def __getitem__(self, item):
-        return self.__dict__.get(item, self.raw[item])
+        return self.__dict__[item] if item in self.__dict__ else self.raw[item]
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Result:
@@ -42,8 +45,19 @@ class Result:
             raw=data
         )
 
+
+def 令牌相同(收到的: str, 配置的: str) -> bool:
+    """按字节比较令牌：compare_digest 不收含非 ASCII 字符的 str，中文令牌或请求头里的非 ASCII 字节都会让它抛 TypeError。
+    websockets 用 surrogateescape 解码请求头，同样方式编码回去就是原始字节。"""
+    return hmac.compare_digest(收到的.encode("utf-8", "surrogateescape"), 配置的.encode("utf-8", "surrogateescape"))
+
+
 class WS:
-    """反向 WebSocket 服务端（OneBot v11），配置在初始化时传入，启动时直接监听。"""
+    """反向 WebSocket 服务端（OneBot v11），配置在初始化时传入，启动时直接监听。
+
+    同一时间只服务一个客户端。连接、Future、Event 都属于服务端所在的事件循环：调用API 可以在任意循环里调用，
+    其余方法只在服务端循环上用，别的循环先经 在服务端循环执行 转过来。
+    """
 
     def __init__(
         self,
@@ -70,6 +84,7 @@ class WS:
         self.心跳数 = 0
         self.下次刷新 = random.randint(150, 300)
         self.服务端 = None
+        self.循环: asyncio.AbstractEventLoop | None = None  # 服务端所在的事件循环，启动时记下
 
         # 客户端是否真的连上来（反向 WS 的 listener 在听 ≠ NapCat 在线）
         self.客户端已连接 = asyncio.Event()
@@ -90,12 +105,15 @@ class WS:
         async def 处理连接(ws连接: ServerConnection):
             await self.认证并处理连接(ws连接) # type: ignore[attr-defined]
 
+        self.循环 = asyncio.get_running_loop()
         self.服务端 = await websockets.serve(
             处理连接,
             self.地址,
             self.端口,
             ping_interval=20,
             ping_timeout=20,
+            # websockets 默认单条消息最大 1 MiB，超了整条连接以 1009 断开，大群的成员列表这类响应就会超
+            max_size=100 * 1024 * 1024,
         )
         f = f"反向WS服务端启动：ws://{self.地址}:{self.端口}，等待连接"
         logger.info(f)
@@ -105,14 +123,7 @@ class WS:
     def 已连接(self) -> bool:
         """检查是否已连接（存在连接实例且处于打开状态）。"""
         ws = self.ws连接实例
-        if ws is None:
-            return False
-        try:
-            # websockets >= 13 使用 state 属性，State.OPEN 表示连接打开
-            return ws.state.name == "OPEN"
-        except AttributeError:
-            # 兜底：老版本没有 state，用 close_code 判断（未关闭为 None）
-            return getattr(ws, "close_code", 1) is None
+        return ws is not None and ws.state is State.OPEN
 
     @property
     def 未连接(self) -> bool:
@@ -128,6 +139,7 @@ class WS:
         if self.服务端:
             self.服务端.close()
             await self.服务端.wait_closed()
+            self.服务端 = None
 
         for 任务 in list(self.后台任务集合):
             任务.cancel()
@@ -135,8 +147,10 @@ class WS:
             await asyncio.gather(*self.后台任务集合, return_exceptions=True)
         self.后台任务集合.clear()
 
-    async def 认证并处理连接(self, ws连接) -> None:
-        """认证 NapCat 连接，然后进入消息接收循环。"""
+    async def 认证并处理连接(self, ws连接: ServerConnection) -> None:
+        """认证 NapCat 连接，占到连接位后进入消息接收循环。"""
+        对方地址 = getattr(ws连接, "remote_address", None)
+        对方IP = f"{对方地址[0]}:{对方地址[1]}" if 对方地址 else "未知"
         if self.令牌:
             认证头 = ws连接.request.headers.get("Authorization", "")
             提取的令牌 = 认证头.removeprefix("Bearer ").strip()
@@ -148,19 +162,21 @@ class WS:
                 except Exception:
                     提取的令牌 = ""
 
-            对方地址 = getattr(ws连接, "remote_address", None)
-            对方IP = f"{对方地址[0]}:{对方地址[1]}" if 对方地址 else "未知"
-
-            if not hmac.compare_digest(提取的令牌, self.令牌):
+            if not 令牌相同(提取的令牌, self.令牌):
                 logger.warning(f"[Websocket认证失败] 对方IP={对方IP} 对方令牌={提取的令牌!r}")
                 await ws连接.close(1008, "认证失败")
                 return
 
             logger.info(f"[Websocket认证成功] IP={对方IP}")
 
-        # 认证通过才算“客户端在线”，此时才允许调用API发送
+        # 旧连接只在自己的接收循环退出后释放，新连接不能触发探活或接管。
+        if self.ws连接实例 is not None:
+            logger.warning(f"[反向WS] 已有客户端连接，拒绝新连接：{对方IP}")
+            await ws连接.close(1008, "已有客户端连接")
+            return
         self.ws连接实例 = ws连接
         self.客户端已连接.set()
+
         f = f"反向WS客户端已连接：{ws连接.remote_address}"
         logger.info(f)
         打印(f)
@@ -181,15 +197,20 @@ class WS:
             f = "反向WS客户端已断开"
             logger.warning(f)
             打印(f, 颜色='\033[33m')
-            # 只有当前连接才清理状态，避免旧连接把新连接清掉
-            if self.ws连接实例 is ws连接:
-                self.ws连接实例 = None
-                self.客户端已连接.clear()
-                self.触发回调(self.断开回调)
-                for 正在等待 in self.待响应的.values():
-                    if not 正在等待.done():
-                        正在等待.set_exception(ConnectionError("WebSocket 已断开"))
-                self.待响应的.clear()
+            self.释放连接(ws连接)
+
+    def 释放连接(self, ws连接: ServerConnection) -> None:
+        """当前连接断开时清理状态；不是当前连接就不动。"""
+        if self.ws连接实例 is not ws连接:
+            return
+        self.ws连接实例 = None
+        self.客户端已连接.clear()
+        self.触发回调(self.断开回调)
+        # 给失败结果而不是异常：调用API 只返回 Result，send 时就撞上断开的调用也不会留下没人取的异常
+        for 正在等待 in self.待响应的.values():
+            if not 正在等待.done():
+                正在等待.set_result(Result(success=False, message="WebSocket 已断开"))
+        self.待响应的.clear()
 
     def 添加任务(self, fc:Coroutine):
         任务 = asyncio.create_task(fc)
@@ -208,6 +229,11 @@ class WS:
 
     async def 获取登录信息(self):
         rs = await self.调用API("get_login_info", {})
+        if not rs.success:
+            f = f"获取登录信息失败：{rs.message}"
+            logger.warning(f)
+            打印(f, 颜色='\033[33m')
+            return
         try:
             self.bot_id = rs.data['user_id']
             self.bot_name = rs.data['nickname']
@@ -240,11 +266,35 @@ class WS:
         except Exception as e:
             logger.error(f"反向WS事件处理错误,raw={raw}\n{e}", exc_info=True)
 
+    async def 在服务端循环执行(self, 协程: Coroutine[Any, Any, T]) -> T:
+        """在服务端所在的事件循环里执行协程并取回结果，可以从任意事件循环调用。
+
+        连接、Future、Event 都绑定在服务端循环上。Hermes 在工具线程自己的循环里跑异步工具，在那边直接用的话，
+        服务端这边 set_result 唤不醒那边的循环：回执早到了，也要等 wait_for 超时（默认 120 秒）才返回；
+        Event 还会绑在第一个等它的循环上，之后别的循环再等就抛 RuntimeError。
+        """
+        循环 = self.循环
+        if 循环 is None or 循环 is asyncio.get_running_loop():
+            return await 协程
+        if not 循环.is_running():
+            协程.close()
+            raise ConnectionError("反向WS服务端所在的事件循环已停止")
+        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(协程, 循环))
+
     async def 调用API(self, 动作: str, 参数: dict, 超时秒数: float = 120.0) -> Result:
-        """调用 OneBot API 并等待响应。"""
+        """调用 OneBot API 并等待响应，可以在任意事件循环里调用。"""
+        logger.debug(f"[WS] 收到API请求：{动作} => {省略(参数)}")
+        if self.服务端 is None:
+            return Result(success=False, message="反向WS服务端未启动")
+        try:
+            return await self.在服务端循环执行(self._调用API(动作, 参数, 超时秒数))
+        except ConnectionError as e:
+            return Result(success=False, message=str(e))
+
+    async def _调用API(self, 动作: str, 参数: dict, 超时秒数: float) -> Result:
+        """调用API 的实际执行部分，只在服务端循环上跑。"""
         # 反向 WS 的 listener 在听不代表 NapCat 已连上。启动通知或首条消息可能
         # 比客户端早到，这里先等一小段时间，避免直接撞上“WebSocket 未连接”。
-        logger.debug(f"[WS] 收到API请求：{动作} => {省略(参数)}")
         if not self.已连接:
             等待秒数 = min(self.等待连接秒数, 超时秒数)
             try:
@@ -275,8 +325,6 @@ class WS:
             return Result(success=False, message=f"WebSocket 调用「{动作}」超时未响应")
         except websockets.exceptions.ConnectionClosed as e:
             return Result(success=False, message=f"连接已关闭: {e}")
-        except ConnectionError as e:
-            return Result(success=False, message=str(e))
         finally:
             self.待响应的.pop(回显标识, None)  # noqa
 

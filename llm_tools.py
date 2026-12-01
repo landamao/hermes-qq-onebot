@@ -1,5 +1,5 @@
 from __future__ import annotations
-import time
+import time, functools
 from tools.registry import tool_error, tool_result
 from .utils import logger, 省略
 
@@ -15,6 +15,18 @@ def 获取适配器():
 def 检查可用() -> bool:
     """检查 NapCat 适配器是否已实例化。"""
     return 获取适配器() is not None
+
+
+def 在网关循环运行(工具):
+    """Hermes 在工具线程自己的事件循环里跑异步工具，适配器的 WS 连接、缓存和后台任务却都属于网关循环，
+    所以整个工具挪到网关循环上执行；不然授权消息的贴表情这类后台任务会建在工具循环上，调用一结束就没机会跑了。"""
+    @functools.wraps(工具)
+    async def 包装(args: dict, **kwargs) -> str:
+        适配器 = 获取适配器()
+        if 适配器 is None:
+            return await 工具(args, **kwargs)
+        return await 适配器.ws.在服务端循环执行(工具(args, **kwargs))
+    return 包装
 
 
 # 工具 1: send_onebot_message
@@ -56,6 +68,7 @@ CQ 码格式示例：
 }
 
 
+@在网关循环运行
 async def tool_send_message(args: dict, **_) -> str:
     """发送 QQ 消息，复用适配器的完整发送链路（CQ码检测、合并转发、拆分等）。"""
 
@@ -148,6 +161,7 @@ CALL_ONEBOT_ACTION = {
 }
 
 
+@在网关循环运行
 async def tool_call_action(args: dict, **_) -> str:
     """调用任意 OneBot API 动作。"""
     动作 = str(args.get("action") or "").strip()

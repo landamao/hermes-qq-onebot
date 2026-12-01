@@ -1,4 +1,5 @@
 """LLM tools: argument checks and the OneBot requests they make through the running adapter."""
+import asyncio
 import json
 
 import pytest
@@ -61,6 +62,18 @@ async def test_send_tool_auto_escape_flag(tool_adapter, flag, auto_escape):
     await tool_send_message({**SEND_TO_GROUP, "auto_escape": flag})
     [sent] = h.napcat.calls_of("send_group_msg")
     assert sent["auto_escape"] is auto_escape
+
+
+async def test_send_tool_works_from_a_worker_threads_event_loop(tool_adapter, napcat_platform):
+    """Hermes runs async tool handlers on a worker thread's own loop, which is gone once the call returns;
+    the quick-approval reactions the send schedules must still happen."""
+    h = await tool_adapter()
+    [handler] = [tool["handler"] for tool in napcat_platform.tools if tool["name"] == "send_onebot_message"]
+    args = {**SEND_TO_GROUP, "message": "需要授权：/approve 或 /deny"}
+    result = await asyncio.wait_for(asyncio.to_thread(asyncio.run, handler(args)), 5)
+    assert error_of(result) is None
+    reactions = await h.napcat.wait_for_calls("set_msg_emoji_like", 3)
+    assert [reaction["emoji_id"] for reaction in reactions] == ["478", "479", "320"]
 
 
 async def test_send_tool_reports_a_rejected_send(tool_adapter):
