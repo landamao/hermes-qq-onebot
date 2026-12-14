@@ -362,87 +362,87 @@ class WS:
 
     # ── API 封装 ────
 
-    async def 发送私聊消息(self, uid: str|int, message, **kwargs) -> Result:
+    async def 发送私聊消息(self, user_id: str | int, message, **kwargs) -> Result:
         return await self.调用API("send_private_msg", {
-            "user_id": uid,
+            "user_id": user_id,
             "message": message
         } | kwargs)
 
-    async def 发送群聊消息(self, gid: str|int, message, **kwargs) -> Result:
+    async def 发送群聊消息(self, group_id: str | int, message, **kwargs) -> Result:
         return await self.调用API("send_group_msg", {
-            "group_id": gid,
+            "group_id": group_id,
             "message": message
         } | kwargs)
 
-    async def 发送消息(self, message, uid:int|str|None=None, gid:int|str|None=None):
+    async def 发送消息(self, message, user_id:int|str|None=None, group_id:int|str|None=None, **kwargs):
         return await self.调用API("send_msg", {
-            "group_id": gid or None,
-            "user_id": uid or None,
+            "group_id": group_id or None,
+            "user_id": user_id or None,
             "message": message
-        })
+        } | kwargs)
 
-    async def 获取群名(self, gid: int|str) -> str:
-        if gid in self.名称缓存:
-            return self.名称缓存[gid]
-        rs = await self.调用API("get_group_info", {"group_id": gid})
+    async def 获取群名(self, group_id: int|str) -> str:
+        if group_id in self.名称缓存:
+            return self.名称缓存[group_id]
+        rs = await self.调用API("get_group_info", {"group_id": group_id})
         if rs.success:
             n = rs.data.get('group_name') or ""
             if n:
-                self.名称缓存[gid] = n
+                self.名称缓存[group_id] = n
             return n
         return ""
 
-    async def 获取文件(self, file_id: str) -> Result:
+    async def 获取文件(self, file_id: str|int) -> Result:
         return await self.调用API("get_file", {"file_id": file_id})
 
-    async def 获取消息(self, msg_id) -> Result:
-        return await self.调用API("get_msg", {"message_id": msg_id})
+    async def 获取消息(self, message_id: str | int) -> Result:
+        return await self.调用API("get_msg", {"message_id": message_id})
 
-    async def 上传群文件(self, gid: int, path: str, name: str = "") -> Result:
+    async def 上传群文件(self, group_id: int|str, path: str, name: str = "") -> Result:
         return await self.调用API("upload_group_file", {
-            "group_id": gid,
+            "group_id": group_id,
             "file": path,
             "name": name or os.path.basename(path)
         })
 
-    async def 上传私聊文件(self, uid: int, path: str, name: str = "") -> Result:
+    async def 上传私聊文件(self, user_id: int|str, path: str, name: str = "") -> Result:
         return await self.调用API("upload_private_file", {
-            "user_id": uid,
+            "user_id": user_id,
             "file": path,
             "name": name or os.path.basename(path)
         })
 
-    async def 发送合并转发(self, uid:int|str|None,gid: int|str|None, messages: list, **kwargs) -> Result:
+    async def 发送合并转发(self, user_id:int|str|None,group_id: int|str|None, messages: list, **kwargs) -> Result:
         return await self.调用API("send_forward_msg", {
-            "group_id": gid or None,
-            "user_id": uid or None,
+            "group_id": group_id or None,
+            "user_id": user_id or None,
             "messages": messages
         } | kwargs)
 
-    async def 贴表情(self, msg_id: int|str, face_id: int|str) -> Result:
+    async def 贴表情(self, message_id: int | str, face_id: int | str, set=True) -> Result: # noqa
         return await self.调用API("set_msg_emoji_like", {
-            "message_id": msg_id,
+            "message_id": message_id,
             "emoji_id": face_id,
-            "set": True
+            "set": set
         })
 
-    async def 戳一戳(self, uid: int|str, gid:str|int=None) -> Result:
-        return await self.调用API("send_poke", {"user_id": uid, "group_id":gid or None})
+    async def 戳一戳(self, user_id: int|str, group_id:str|int=None) -> Result:
+        return await self.调用API("send_poke", {"user_id": user_id, "group_id":group_id or None})
 
-    async def 获取昵称(self, uid:str|int, gid:str|int=None) -> str:
-        key = f"{uid}|{gid}"
+    async def 获取昵称(self, user_id:str|int, group_id:str|int=None) -> str:
+        key = f"{user_id}|{group_id}"
         if key in self.名称缓存:
             return self.名称缓存[key]
         await asyncio.sleep(random.randint(2, 10)/100)
-        if gid:
-            rs = await self.调用API("get_group_member_info", {"group_id": gid, "user_id": uid})
+        if group_id:
+            rs = await self.调用API("get_group_member_info", {"group_id": group_id, "user_id": user_id})
             if rs.success:
                 n = rs.data.get('card') or rs.data.get('nickname') or ""
                 if n:
                     self.名称缓存[key] = n
                     return n
         # 群的获取失败也回退陌生人信息
-        rs = await self.调用API("get_stranger_info", {"user_id": uid})
+        rs = await self.调用API("get_stranger_info", {"user_id": user_id})
         if rs.success:
             n = rs.data.get('nickname') or ""
             if n:

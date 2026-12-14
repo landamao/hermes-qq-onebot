@@ -135,7 +135,7 @@ class At(Text):
         if self._已尝试获取:
             return
         self._已尝试获取 = True
-        self.name = await _ws.获取昵称(uid=self.qq, gid=self.gid) or "QQ用户"
+        self.name = await _ws.获取昵称(user_id=self.qq, group_id=self.gid) or "QQ用户"
 
     def to_str(self):
         qq = self.qq
@@ -226,8 +226,8 @@ class Reply(消息组件):
         if self._已尝试获取 or self.text:
             return
         self._已尝试获取 = True
-        rp = await _ws.获取消息(msg_id=self.id)
-        if rp.success:
+        rp = await _ws.获取消息(message_id=self.id)
+        if rp.success and rp.data.get("message"):
             可读文本列 = 构建消息列(
                 data=rp.data['message'], gid=self.gid,
                 self_id=self.self_id, no_reply=True
@@ -236,7 +236,6 @@ class Reply(消息组件):
             self.text = f" [Reply:msg_id={self.id}]: {可读文本列.to_str()} "
         else:
             self.text = self._失败消息
-
 
 @dataclass
 class Other(消息组件):
@@ -268,7 +267,7 @@ class Mlist(list[消息组件]):
         for i in self:
             await i.get()
 
-    def copy(self) -> "Mlist":
+    def copy(self) -> Mlist:
         return self.__class__(self)
 
 
@@ -346,7 +345,7 @@ class Message:
         self.message_id: str = str(data.get("message_id") or "")
         self.self_id: str = str(data.get("self_id") or "")
         self.sender: dict = data.get("sender") or {}
-        self.user_name: str = self.sender.get("card") or self.sender.get("nickname") or "QQ用户"
+        self.user_name: str = self.sender.get("card") or self.sender.get("nickname") or f"QQ用户{self.user_id}"
         self.message: list = data.get("message") or []
         self.组件列表: Mlist = 构建消息列(data)
 

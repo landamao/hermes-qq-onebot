@@ -387,7 +387,7 @@ async def test_message_requests(onebot):
     link = await onebot()
     private = await link.ws.发送私聊消息(USER, "hi")
     group = await link.ws.发送群聊消息(GROUP, "hello", auto_escape=True)
-    reaction = await link.ws.贴表情(msg_id="42", face_id="66")
+    reaction = await link.ws.贴表情(message_id="42", face_id="66")
     assert (private.success, group.success, reaction.success) == (True, True, True)
     assert private.message_id and group.message_id
     assert link.napcat.calls_of("send_private_msg") == [{"user_id": USER, "message": "hi"}]

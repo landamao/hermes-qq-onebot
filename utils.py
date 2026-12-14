@@ -158,6 +158,7 @@ async def 下载文件(url: str, name: str | None = None) -> str | None:
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https", "file"):
         return None
+    raw_name = name
 
     # ---- 文件名推断 + 清洗（内联）----
     # name 可选：未传 / 空白时从 URL 路径推断
@@ -206,11 +207,11 @@ async def 下载文件(url: str, name: str | None = None) -> str | None:
     try:
         if target.exists():  # 避免并发/重名覆盖
             同内容 = False
-            if name:
+            if raw_name:
                 try:
-                    同内容 = await asyncio.to_thread(文件MD5, target) == str(name).upper()
-                except OSError:
-                    同内容 = False
+                    同内容 = await asyncio.to_thread(文件MD5, target) == str(Path(raw_name).stem).upper()
+                except Exception:
+                    pass
             if 同内容:
                 return str(target)  # MD5 一样直接复用
             target = target_dir / f"{target.stem}_{uuid.uuid4().hex[:4]}{target.suffix}"

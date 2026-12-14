@@ -93,3 +93,92 @@ def test_local_paths_in_replies_are_extracted_when_enabled(make_adapter, tmp_pat
     local = tmp_path / "report.pdf"
     local.write_bytes(b"%PDF-1.7")
     assert make_adapter(auto_send_local_files=True).extract_local_files(f"报告在 {local}") == ([str(local)], "报告在")
+
+
+async def test_final_reply_mentions_first_allowlisted_user(napcat_adapter):
+    h = await napcat_adapter(auto_at=True, allowed_qqs="111,222")
+    result = await h.adapter.send(GROUP_CHAT, "完成", metadata={"notify": True})
+    assert result.success
+    [sent] = h.napcat.calls_of("send_group_msg")
+    assert sent["message"] == "[CQ:at,qq=111] 完成"
+
+
+async def test_auto_mention_skips_wildcard_allowlist(napcat_adapter):
+    h = await napcat_adapter(auto_at=True, allowed_qqs="*")
+    await h.adapter.send(GROUP_CHAT, "完成", metadata={"notify": True})
+    [sent] = h.napcat.calls_of("send_group_msg")
+    assert sent["message"] == "完成"
+
+
+async def test_auto_mention_only_marks_long_running_heartbeat(napcat_adapter):
+    h = await napcat_adapter(auto_at=True)
+    await h.adapter.send(GROUP_CHAT, "⏳ 正在处理——10 分钟", metadata={"_interim_send": True})
+    await h.adapter.send(GROUP_CHAT, "普通中途状态", metadata={"_interim_send": True})
+    assert [call["message"] for call in h.napcat.calls_of("send_group_msg")] == [
+        "[CQ:at,qq=111] ⏳ 正在处理——10 分钟", "普通中途状态"]
+
+
+async def test_marked_approval_prompt_uses_metadata_and_mentions(napcat_adapter):
+    h = await napcat_adapter(auto_at=True)
+    await h.adapter.send(GROUP_CHAT, "审批请求", metadata={"is_approval_prompt": True})
+    [sent] = h.napcat.calls_of("send_group_msg")
+    assert sent["message"].startswith("[CQ:at,qq=111] 审批请求")
+    assert all(f"[CQ:face,id={face_id}]" in sent["message"] for face_id in ("478", "479", "320"))
+
+
+async def test_image_and_caption_use_one_message(napcat_adapter):
+    h = await napcat_adapter()
+    result = await h.adapter.send_image(GROUP_CHAT, "https://example.invalid/a.png", caption="图")
+    assert result.success
+    [sent] = h.napcat.calls_of("send_group_msg")
+    assert sent["message"] == "图 [CQ:image,file=https://example.invalid/a.png]"
+
+
+async def test_video_is_sent_without_caption_or_mention(napcat_adapter, tmp_path):
+    h = await napcat_adapter(auto_at=True)
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"video")
+    result = await h.adapter.send_video(
+        GROUP_CHAT, str(video), caption="结果", metadata={"notify": True})
+    assert result.success
+    sent = h.napcat.calls_of("send_group_msg")
+    assert sent[0]["message"] == "[CQ:at,qq=111] 结果"
+    assert sent[1]["message"] == [{"type": "video", "data": {"file": str(video)}}]
+    assert "[CQ:at" not in str(sent[1]["message"])
+
+
+async def test_document_is_uploaded_as_a_group_file(napcat_adapter, tmp_path):
+    h = await napcat_adapter(auto_at=True)
+    path = tmp_path / "report.pdf"
+    path.write_bytes(b"pdf")
+    result = await h.adapter.send_document(
+        GROUP_CHAT, str(path), caption="报告", metadata={"notify": True})
+    assert result.success
+    # The caption (with the mention) is its own message; the document goes through the upload API.
+    assert h.napcat.calls_of("send_group_msg") == [
+        {"group_id": GROUP, "message": "[CQ:at,qq=111] 报告"},
+    ]
+    assert h.napcat.calls_of("upload_group_file") == [
+        {"group_id": GROUP, "file": str(path), "name": "report.pdf"},
+    ]
+
+
+async def test_document_upload_uses_the_given_file_name(napcat_adapter, tmp_path):
+    h = await napcat_adapter()
+    path = tmp_path / "abc123"
+    path.write_bytes(b"pdf")
+    result = await h.adapter.send_document(GROUP_CHAT, str(path), file_name="季度报告.pdf")
+    assert result.success
+    [call] = h.napcat.calls_of("upload_group_file")
+    assert call["name"] == "季度报告.pdf"
+
+
+async def test_voice_is_sent_as_its_own_segment(napcat_adapter, tmp_path):
+    h = await napcat_adapter()
+    path = tmp_path / "voice.ogg"
+    path.write_bytes(b"opus")
+    result = await h.adapter.send_voice(GROUP_CHAT, str(path), caption="语音说明")
+    assert result.success
+    sent = h.napcat.calls_of("send_group_msg")
+    assert sent[0]["message"] == "语音说明"
+    assert sent[1]["message"] == [{"type": "record", "data": {"file": str(path)}}]

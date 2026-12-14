@@ -1,4 +1,4 @@
-import os, sys, time, random, asyncio
+import os, sys, time, random, asyncio, re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -8,7 +8,7 @@ from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, MessageEvent, MessageType, SendResult
 from .config import Config
 from .utils import *
-from .ws import WS, Result
+from .ws import WS,Result
 from .message import *
 
 @dataclass
@@ -59,8 +59,6 @@ class ChatInfo:
 }
 # 只支持这些，其他用英文或贴表情，比如/always
 
-授权指令 = ("/approve", "/approve always", "/always", "/approve session")
-
 CQ说明 = "点击下方表情快速授权：\n" + '\n'.join(f"[CQ:face,id={k}]代表{v}" for k, v in 表情ID授权.items())
 CQ说明2 = "点击下方表情快速授权：\n" + '\n'.join(
     f"[CQ:face,id={k}]代表{v}"
@@ -77,11 +75,9 @@ CQ说明2 = "点击下方表情快速授权：\n" + '\n'.join(
 #     )
 # ]
 
-
 def 附件占位符(序号: int) -> str:
     """正则文本里代替附件的占位符：一个 Unicode 私用区字符，聊天里基本打不出来，普通关键词也匹配不到。"""
     return chr(0xE000 + 序号)
-
 
 def 填回附件(文本: str, 附件列: list[File]) -> str:
     """把 附件占位符 换回附件现在的标签（下载过的就是本地路径）；占位符被正则删掉的附件补到末尾，不丢。"""
@@ -261,7 +257,7 @@ class NapCat适配器(BasePlatformAdapter):
                 self.cfg.ws_token,
             )
 
-        except (TypeError, ValueError) as e:
+        except (TypeError, ValueError, OSError) as e:
             raise RuntimeError(
                 f"😭NapCat适配器初始化失败！请检查配置或复制日志求助AI，若无法解决请向我们提交反馈"
                 f" https://github.com/landamao/hermes-qq-onebot/issues \n{e}"
@@ -328,7 +324,7 @@ class NapCat适配器(BasePlatformAdapter):
 
     async def 处理WS事件(self, data: dict):
         """WS 事件分发入口。"""
-        logger.debug(f"收到消息：{str(data.get('raw_message') or '(其他事件)')[:50]}")
+        logger.debug(f"收到消息：{省略(str(data.get('raw_message') or '(其他事件)'))}")
         try:
             await self.处理所有消息(data)
         except Exception as e:
@@ -370,7 +366,7 @@ class NapCat适配器(BasePlatformAdapter):
         授权消息的文本 = self.授权消息记录[被贴表情的消息ID]
         uid = str(data.get("user_id") or "")
         gid = str(data.get("group_id") or "")
-        name = await self.ws.获取昵称(uid=uid, gid=gid) or f"QQ用户{uid}"
+        name = await self.ws.获取昵称(user_id=uid, group_id=gid) or f"QQ用户{uid}"
 
         if gid:
             chat_id = f"napcat_group_{gid}"
@@ -515,6 +511,11 @@ class NapCat适配器(BasePlatformAdapter):
             logger.debug(f"消息文本={填回附件(正文本, 中间附件) or '(无文本内容)'}：未通过正则匹配，或没被艾特唤醒，或不是指令，丢弃")
             return
 
+        face_id = None  # 先把表情贴了，避免慢慢等下载
+        if event.is_group and cfg.贴表情列表 and event.message_id:
+            face_id = cfg.随机表情()
+            await self.ws.贴表情(message_id=event.message_id, face_id=face_id)
+
         # 通过了才下载
         await 临时最终文本列.get_all()
 
@@ -536,6 +537,8 @@ class NapCat适配器(BasePlatformAdapter):
             logger.debug(f"正则匹配后删除：{原文本} => {最正文本}")
             最终文本 = f"{z.to_str()} {最正文本} {y.to_str()}".strip()  # noqa
             if not (最终文本 or reply_text):
+                if face_id:
+                    await self.ws.贴表情(message_id=event.message_id, face_id=face_id, set=False)
                 logger.warning(f"文本={原文本}，正则匹配删除后无任何内容，此消息将被丢弃")
                 return
         elif 是指令:
@@ -596,36 +599,90 @@ class NapCat适配器(BasePlatformAdapter):
 
         await self.handle_message(事件)
 
-        if event.is_group and cfg.贴表情列表 and event.message_id:
-            await self.ws.贴表情(msg_id=event.message_id, face_id=cfg.随机表情())
-
     async def get_chat_info(self, chat_id: str) -> dict:
         """获取会话信息。"""
         会话 = await self.解析会话ID(chat_id)
         if 会话.group_id:
             会话.chat_name = await self.ws.获取群名(会话.group_id) or 会话.chat_name
         elif 会话.user_id:
-            会话.chat_name = await self.ws.获取昵称(uid=会话.user_id) or 会话.chat_name
+            会话.chat_name = await self.ws.获取昵称(user_id=会话.user_id) or 会话.chat_name
 
         return {"name": 会话.chat_name, "type": 会话.英文类型, "chat_id": 会话.chat_id}
+
+    def 获取艾特目标(self) -> str | None:
+        cfg = self.cfg
+        if cfg.自动艾特 and cfg.允许的用户:
+            if cfg.允许所有用户:
+                return None
+            return cfg.允许的用户[0]
+        return None
+
 
     # 发送方法（发送链路）
 
     async def send(
             self, chat_id: str, content: str, reply_to: str|None = None,
-            metadata: dict[str, Any]|None = None
+            metadata: dict[str, Any]|None = None, **kwargs
     ) -> SendResult:
-        """发送消息"""
+        """发送文本；审批和提醒行为由网关 metadata 明确决定。"""
         会话 = await self.解析会话ID(chat_id)
         if not (会话.group_id or 会话.user_id):
             e = f"无法解析目标会话，chat_id={chat_id}，原文={content}"
             logger.error(e)
             return SendResult(success=False, error=e)
-        data = await self.发送文本消息(content, 会话)
-        if data.success:
-            return SendResult(success=True, message_id=data.message_id or None)
-        # 没连上属于暂时性失败，交给上层重试而不是当成永久失败
-        return SendResult(success=False, error=data.message, retryable="未连接" in data.message)
+
+        审批提示 = bool(metadata and metadata.get("is_approval_prompt") and 会话.is_group)
+        最终消息 = bool(metadata and metadata.get("notify"))
+        中途心跳 = bool(
+            metadata and metadata.get("_interim_send") is True
+            and content.startswith(("⏳", "⚠️"))
+            and re.search(r"\d+\s*(?:分钟|分|min(?:ute)?s?)", content, re.IGNORECASE)
+        )
+        艾特目标 = ((会话.is_group and (审批提示 or 最终消息 or 中途心跳)) and self.获取艾特目标()) or None
+
+        文本段 = []
+        if content:
+            文本段.append(content)
+        if 艾特目标:
+            文本段.insert(0, f"[CQ:at,qq={艾特目标}] ")
+        if reply_to:
+            文本段.insert(0, f"[CQ:reply,id={reply_to}] ")
+        if 审批提示:
+            文本段.append("\n\n" + (CQ说明 if "/approve session" in content else CQ说明2))
+
+        文本 = ''.join(文本段) or "(无消息内容)"
+        logger.info(f"发消息到QQ：{省略(文本, 120)}")
+        结果 = await self.发送消息(会话=会话, message=文本)
+        if not 结果.success:
+            logger.error(f"发送消息失败：{省略(文本, 120)} => {结果.raw}")
+            return SendResult(
+                success=False, error=结果.message, raw_response=结果.raw,
+                retryable="未连接" in 结果.message or "已断开" in 结果.message,
+            )
+
+        msg_id = 结果.message_id
+        if msg_id:
+            self.hermes消息[msg_id] = None
+        logger.debug(f"发送完成：{省略(文本)} => {结果.data or '(无data)'}")
+
+        async def 贴表情():
+            try:
+                if 审批提示:
+                    if msg_id:
+                        self.授权消息记录[msg_id] = content
+                    for 表情ID in 表情ID授权:
+                        if 表情ID == "324" and "/approve session" not in content:
+                            continue
+                        await asyncio.sleep(random.randint(10, 20) / 100)
+                        await self.ws.贴表情(message_id=msg_id, face_id=表情ID)
+                elif self.cfg.贴表情列表:
+                    await self.ws.贴表情(message_id=msg_id, face_id=self.cfg.随机表情())
+            except Exception as e2:
+                logger.warning(f"贴表情发生错误：{e2}", exc_info=True)
+        if msg_id and (审批提示 or self.cfg.贴表情列表):
+            self.ws.添加任务(贴表情())
+
+        return SendResult(success=True, message_id=msg_id or None, raw_response=结果.raw)
 
     async def 解析会话ID(self, chat_id) -> ChatInfo:
         """解析会话ID"""
@@ -639,50 +696,126 @@ class NapCat适配器(BasePlatformAdapter):
                 self.会话信息缓存[chat_id] = 会话
             elif chat_id.startswith("napcat_private_"):
                 会话.user_id = chat_id.removeprefix("napcat_private_")
-                会话.chat_name = await self.ws.获取昵称(uid=会话.user_id) or f"QQ用户{会话.user_id}"
+                会话.chat_name = await self.ws.获取昵称(user_id=会话.user_id) or f"QQ用户{会话.user_id}"
                 self.会话信息缓存[chat_id] = 会话
         return 会话
 
-    async def 发送文本消息(self, text:str, 会话:ChatInfo, **kwargs) -> Result:
-        """发送文本消息，长消息自动转成合并转发，合并转发时，CQ码单独发送"""
-        需要授权 = False
-        if any(i in text for i in 授权指令) and 会话.is_group:
-            需要授权 = True
-            text += "\n\n" + (CQ说明 if "/approve session" in text else CQ说明2)
-        logger.info(f"发消息到QQ：{text}")
+    async def 发送消息(self, 会话: ChatInfo|str, message, **kwargs) -> Result:
+        if isinstance(会话, str):
+            会话 = await self.解析会话ID(会话)
         if 会话.group_id:
-            结果 = await self.ws.发送群聊消息(gid=会话.group_id, message=text, **kwargs)
+            return await self.ws.发送群聊消息(group_id=会话.group_id, message=message, **kwargs)
         elif 会话.user_id:
-            结果 = await self.ws.发送私聊消息(uid=会话.user_id, message=text, **kwargs)
+            return await self.ws.发送私聊消息(user_id=会话.user_id, message=message, **kwargs)
         else:
-            msg = f"无可用群ID或用户ID，会话信息={str(会话)}"
-            logger.error(msg)
-            结果 = Result(success=False, message=str(msg))
-        t2 = 省略(text, 10)
-        if 结果.success:
-            msg_id = 结果.message_id
-            if msg_id:
-                self.hermes消息[msg_id] = None
-            logger.debug(f"发送完成：{t2} => {结果.data or '(无data)'}")
-            async def 贴表情():
-                try:
-                    if 需要授权:
-                        self.授权消息记录[msg_id] = text
-                        for eid in 表情ID授权:
-                            if eid == "324" and "/approve session" not in text:
-                                continue  # 有些没有 /approve session 的
-                            await asyncio.sleep(random.randint(10, 40) / 100)
-                            await self.ws.贴表情(msg_id=msg_id, face_id=eid)
-                    elif self.cfg.贴表情列表:
-                        await self.ws.贴表情(msg_id=msg_id, face_id=self.cfg.随机表情())
-                except Exception as e:
-                    logger.warning(f"贴表情发生错误：{e}", exc_info=True)
-            if msg_id and (需要授权 or self.cfg.贴表情列表):
-                self.ws.添加任务(贴表情())
-        else:
-            logger.error(f"发送消息失败：{t2} => {结果.raw}")
+            e = f"发送消息失败，无法解析目标会话，chat_id={会话.chat_id}，原文={省略(message, 120)}"
+            logger.error(e)
+            return Result(success=False, message=e)
 
-        return 结果
+    async def send_image(
+            self, chat_id: str, image_url: str, caption: str | None = None,
+            reply_to: str | None = None, metadata: dict[str, Any] | None = None,
+            **kwargs
+    ) -> SendResult:
+        会话 = await self.解析会话ID(chat_id)
+        if not (会话.group_id or 会话.user_id):
+            return SendResult(success=False, error=f"无法解析目标会话，chat_id={chat_id}")
+        文本段 = []
+        if reply_to:
+            文本段.append(f"[CQ:reply,id={reply_to}] ")
+        if u0 := (
+                (会话.group_id and metadata and metadata.get("notify") and self.获取艾特目标()) or None
+        ):
+            文本段.append(f"[CQ:at,qq={u0}] ")  # noqa
+        if caption:
+            文本段.append(f"{caption} ")
+        文本段.append(f"[CQ:image,file={image_url}]")
+        结果 = await self.发送消息(会话=会话, message=''.join(文本段))
+        return SendResult(
+            success=结果.success, message_id=结果.message_id or None,
+            error=None if 结果.success else 结果.message, raw_response=结果.raw,
+            retryable="未连接" in 结果.message or "已断开" in 结果.message,
+        )
+
+    async def send_image_file(
+            self, chat_id: str, image_path: str, caption: str | None = None,
+            reply_to: str | None = None, metadata: dict[str, Any] | None = None, **kwargs
+    ) -> SendResult:
+        return await self.send_image(
+            chat_id=chat_id, image_url=image_path, caption=caption,
+            reply_to=reply_to, metadata=metadata, **kwargs
+        )
+
+    async def send_video(
+            self, chat_id: str, video_path: str, caption: str | None = None,
+            reply_to: str | None = None, metadata: dict[str, Any] | None = None,
+            **kwargs
+    ) -> SendResult:
+        return await self.发送独立类消息(
+            chat_id=chat_id, file_path=video_path, caption=caption,
+            reply_to=reply_to, metadata=metadata,
+            f__type='video',  **kwargs
+        )
+
+    async def send_voice(
+            self, chat_id: str, audio_path: str, caption: str | None = None,
+            reply_to: str | None = None, metadata: dict[str, Any] | None = None, **kwargs
+    ) -> SendResult:
+        return await self.发送独立类消息(
+            chat_id=chat_id, file_path=audio_path, caption=caption,
+            reply_to=reply_to, metadata=metadata,
+            f__type='record',  **kwargs
+        )
+
+    async def send_document(
+            self, chat_id: str, file_path: str, caption: str | None = None,
+            file_name: str | None = None, reply_to: str | None = None,
+            metadata: dict[str, Any] | None = None, **kwargs
+    ) -> SendResult:
+        return await self.发送独立类消息(
+            chat_id=chat_id, file_path=file_path, caption=caption,
+            file_name=file_name, reply_to=reply_to, metadata=metadata,
+            f__type='file',  **kwargs
+        )
+
+    async def 发送独立类消息(
+            self, chat_id: str, file_path: str, caption: str | None = None,
+            file_name: str | None = None, reply_to: str | None = None,
+            metadata: dict[str, Any] | None = None, f__type:str = 'file',
+            **_
+    ):
+        """不支持与文本的消息"""
+        会话 = await self.解析会话ID(chat_id)
+        if not (会话.group_id or 会话.user_id):
+            return SendResult(success=False, error=f"无法解析目标会话，chat_id={chat_id}")
+        文本段 = []
+        if caption:
+            文本段.append(caption)
+        if u0 := (
+                (会话.group_id and metadata and metadata.get("notify") and self.获取艾特目标()) or None
+        ):
+            文本段.insert(0, f"[CQ:at,qq={u0}] ")  # noqa
+        if reply_to:
+            文本段.insert(0, f"[CQ:reply,id={reply_to}] ")
+        if 文本段:
+            await self.发送消息(会话=会话, message=''.join(文本段))
+        if f__type == 'file':
+            if 会话.is_group:
+                结果 = await self.ws.上传群文件(
+                    group_id=会话.group_id, path=file_path, name=file_name
+                )
+            else:
+                结果 = await self.ws.上传私聊文件(
+                    user_id=会话.user_id, path=file_path, name=file_name
+                )
+        else:
+            消息 = [{"type": f__type, "data": {"file": file_path}}]
+            结果 = await self.发送消息(会话=会话, message=消息)
+        return SendResult(
+            success=结果.success, message_id=结果.message_id or None,
+            error=None if 结果.success else 结果.message, raw_response=结果.raw,
+            retryable="未连接" in 结果.message or "已断开" in 结果.message,
+        )
 
     def extract_local_files(self, content) -> tuple[list[str], str]:
         if not self.cfg.自动发送本地文件:

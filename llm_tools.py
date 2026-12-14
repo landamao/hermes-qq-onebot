@@ -2,9 +2,12 @@ from __future__ import annotations
 import time, functools
 from tools.registry import tool_error, tool_result
 from .utils import logger, 省略
+from typing import TYPE_CHECKING
 
+if TYPE_CHECKING:
+    from .main import NapCat适配器  # 确保这里的类名和你的注解完全一致
 
-def 获取适配器():
+def 获取适配器() -> NapCat适配器 | None:
     """获取运行中的 NapCat适配器实例。"""
     try:
         from .adapter import 适配器实例
@@ -82,9 +85,9 @@ async def tool_send_message(args: dict, **_) -> str:
     e_msg = None
     if 目标类型 not in ("group", "private"):
         e_msg = "target_type 必须是 group 或 private"
-    if not 目标ID:
+    elif not 目标ID:
         e_msg = "target_id 不能为空"
-    if not 消息内容:
+    elif not 消息内容:
         e_msg = "message 不能为空"
 
     if e_msg:
@@ -105,8 +108,7 @@ async def tool_send_message(args: dict, **_) -> str:
         chat_id = f"napcat_private_{目标ID}"
 
     try:
-        会话信息 = await 适配器.解析会话ID(chat_id)  # noqa
-        result = await 适配器.发送文本消息(会话=会话信息, text=消息内容, auto_escape=禁用解析)  # noqa
+        result = await 适配器.发送消息(会话=chat_id, message=消息内容, auto_escape=禁用解析)
         ed = time.time()
         if result.success:
             logger.info(

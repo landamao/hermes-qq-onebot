@@ -201,4 +201,4 @@ def test_group_message_fields():
 def test_private_message_fields():
     message = Message(private_message(text("hi"), nickname=""))
     assert (message.is_group, message.英文类型, message.target_id) == (False, "private", USER)
-    assert message.user_name == "QQ用户"
+    assert message.user_name == f"QQ用户{USER}"

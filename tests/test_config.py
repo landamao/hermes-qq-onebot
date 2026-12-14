@@ -26,31 +26,6 @@ def test_environment_overrides_platform_extra(monkeypatch):
     assert (cfg.ws_port, cfg.指令前缀, cfg.ws_host) == (6800, "#", "0.0.0.0")
 
 
-def test_plugin_config_yaml_replaces_platform_extra(plugin_dir):
-    (plugin_dir / "config.yaml").write_text("ws_port: 7000\nallowed_qqs: '111'\n", encoding="utf-8")
-    cfg = Config({"ws_port": 6700, "ws_host": "0.0.0.0", "allowed_groups": "500"})
-    assert (cfg.ws_port, cfg.允许的用户) == (7000, ["111"])
-    # Nothing from extra is merged in.
-    assert (cfg.ws_host, cfg.允许的群) == ("127.0.0.1", [])
-
-
-def test_environment_overrides_plugin_config_yaml(plugin_dir, monkeypatch):
-    (plugin_dir / "config.yaml").write_text("ws_port: 7000\n", encoding="utf-8")
-    monkeypatch.setenv("NAPCAT_WS_PORT", "7100")
-    assert Config({}).ws_port == 7100
-
-
-def test_empty_plugin_config_yaml_means_defaults(plugin_dir):
-    (plugin_dir / "config.yaml").write_text("# 全部用默认值\n", encoding="utf-8")
-    assert Config({"ws_port": 6700}).ws_port == 16700
-
-
-def test_plugin_config_yaml_must_be_a_mapping(plugin_dir):
-    (plugin_dir / "config.yaml").write_text("- ws_port\n- 7000\n", encoding="utf-8")
-    with pytest.raises(ValueError):
-        Config({})
-
-
 def test_ws_settings_are_trimmed(monkeypatch):
     monkeypatch.setenv("NAPCAT_WS_TOKEN", "  s3cret ")
     cfg = Config({"ws_host": " 0.0.0.0 ", "ws_port": "6701"})

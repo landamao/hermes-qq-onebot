@@ -1,48 +1,11 @@
 import os, random
-from pathlib import Path
 
 from .utils import logger, 编译正则, LEVEL_MAP, FileType
-
-
-# ── YAML 后端兼容层：PyYAML 与 ruamel.yaml 谁在就用谁，两边都能跑 ──
-try:
-    import yaml as _yaml_pyyaml  # noqa
-    _YAML_BACKEND = "pyyaml"
-except ImportError:
-    _yaml_pyyaml = None
-    _YAML_BACKEND = None
-
-if _YAML_BACKEND is None:
-    try:
-        from ruamel.yaml import YAML as _yaml_ruamel  # noqa
-        _YAML_BACKEND = "ruamel"
-    except ImportError:
-        _yaml_ruamel = None
-
-
-def 加载YAML(文本: str):
-    """用当前可用的 YAML 库解析文本；PyYAML 与 ruamel.yaml 都支持。"""
-    if _YAML_BACKEND == "pyyaml":
-        return _yaml_pyyaml.safe_load(文本)  # noqa
-    if _YAML_BACKEND == "ruamel":
-        return _yaml_ruamel(typ="safe").load(文本)
-    raise ImportError(
-        "插件解析 config.yaml 需要 PyYAML 或 ruamel.yaml 之一，请先安装其中一个"
-    )
-
 
 class Config:
 
     def __init__(self, config: dict | None = None):
-        self_dir = Path(__file__).parent.absolute()
-        config_file = self_dir / "config.yaml"
-        if config_file.is_file():
-            with config_file.open("r", encoding="utf-8") as f:
-                cfg = 加载YAML(f.read()) or {}
-            if not isinstance(cfg, dict):
-                raise ValueError(f"{config_file} 顶层必须是键值对形式（键: 值），实际是 {type(cfg).__name__}")
-        else:
-            cfg = config or {}
+        cfg = config or {}
 
         def 环境变量(键:str, 默认值=None):
             环键 = f"napcat_{键}".upper()
@@ -94,9 +57,13 @@ class Config:
         self.下载限制:dict[FileType, float] = d
 
         # 正则列表
-        vz = 环境变量("mention_patterns", [])
+        vz = 环境变量("mention_patterns", "")
         if isinstance(vz, str):
-            vz2 = [vz.strip()]
+            vzs = vz.strip()
+            if vzs:
+                vz2 = [vz.strip()]
+            else:
+                vz2 = []
         elif isinstance(vz, list):
             vz2 = [ i.strip() for i in vz if isinstance(i, str) and i.strip()]
         else:
@@ -107,7 +74,7 @@ class Config:
             if isinstance(v, bool):
                 return v
             elif isinstance(v, str):
-                return v.lower() in ("yes", "true", "y", "1", "on")
+                return v.strip().lower() in ("yes", "true", "y", "1", "on")
             elif isinstance(v, int):
                 return bool(v)
             else:
@@ -117,6 +84,7 @@ class Config:
         self.正则编译列表 = 编译正则(self.正则列表)
         self.艾特触发 = 解析布尔(环境变量("at_self_wake", True))
         self.私聊总是触发 = 解析布尔(环境变量("private_always_wake", False))
+        self.自动艾特 = 解析布尔(环境变量("auto_at", False))
 
         def 解析列表(v:str|list|None) -> list[str]:
             if not v:
@@ -179,15 +147,6 @@ class Config:
         if gid and (not (self.允许所有群 or gid in self.允许的群)):
             return False
         return bool(self.允许所有用户 or uid in self.允许的用户)
-
-    # def 正则匹配(self, text:str) -> tuple[bool, str]:
-    #     for pat in self.正则编译列表:
-    #         if pat.search(text) is None:
-    #             continue
-    #         if self.匹配后删除:
-    #             return True, pat.sub("", text)
-    #         return True, text
-    #     return False, text
 
     def 随机表情(self):
         if not self.贴表情列表:

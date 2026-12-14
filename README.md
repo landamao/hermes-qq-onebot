@@ -9,8 +9,6 @@
 [![Version](https://img.shields.io/badge/version-3.1.0-green)](./plugin.yaml)
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 
-**语言 / Language：** [中文](README.md) | [English](README_EN.md)
-
 *基于 OneBot v11 协议的 QQ 平台适配器，为 [Hermes Agent](https://github.com/NousResearch/hermes-agent) 接入 QQ 生态*
 
 </div>
@@ -199,49 +197,64 @@ platforms:
   napcat:
     enabled: true
     extra:
+      # 可以使用环境变量覆盖，格式为 NAPCAT_键大写
       # ── 反向 WS 配置 ──
-      reverse_host: "127.0.0.1"          # 监听地址（默认 127.0.0.1，仅本地）
-      reverse_port: 6700                  # 监听端口（默认 6700）
-      access_token: ""                    # 访问令牌（可选，用于认证 NapCat 连接）
-      # reverse_token 可作为 access_token 的别名
+      ws_host: "127.0.0.1"               # 监听地址
+      ws_port: 16700                       # 监听端口
+      ws_token: ""                        # 令牌（可选）
 
-      # ── HTTP API（推荐开启）──
-      http_api_url: "http://127.0.0.1:5700"  # OneBot HTTP API 地址
-      http_api_token: ""                      # HTTP 令牌（默认同 access_token）
-
-      # ── 机器人信息 ──
-      bot_self_id: ""                     # 机器人 QQ 号（可选，会从消息中自动学习）
-
-      # ── 媒体下载限制 ──
-      # 有 file_size 时超限不下载，只保留 URL
-      # 支持 B/KB/MB/GB（不区分大小写）
+      # ── 媒体下载限制 ──，此项不支持环境变量覆盖
+      # 没有 file_size 时不下载，有 file_size 时超限不下载，只保留 URL，0或-1表示不限制
+      # 支持 KB/MB/GB（不区分大小写），支持1.5GB小数形式，无单位视为MB
       download_limits:
-        image: 10MB                     # 图片限制（默认 10MB）
-        record: 10MB                    # 语音限制（默认 10MB）
-        video: 10MB                     # 视频限制（默认 10MB）
-        file: 10MB                      # 文件限制（默认 10MB）
+        image: 10MB                     # 图片限制
+        record: 10MB                    # 语音限制
+        video: 10MB                     # 视频限制
+        file: 10MB                      # 文件限制
 
       # ── 长消息处理 ──
-      merge_forward_threshold: 800      # 群聊超过此字数触发合并转发（默认 800，私聊不触发）
-      forward_name: "纳西妲"            # 合并转发显示的名字（默认 纳西妲）
+      # 长度按显示长度计：中文等全角字符1个计为1，英文/数字等半角字符2个计为1
+      # 超过此长度的消息使用合并转发
+      merge_forward_threshold: 800
 
-      # ── 引用回复 ──
-      reply_text_max_length: 50         # 解析引用回复消息的最大字数，超出截断用省略号（默认 50）
-                                         # 截断时会保留完整的媒体标签（如 [图片:file=...]），不会在标签中间截断
+      # ── 用户与群白名单 ──
+      # 为空或不设置则拒绝所有用户，必须显式设置，防止刚安装就全放行
+      # * 代表允许所有，多个用中英文逗号分隔或使用yaml的列表格式
+      allowed_qqs: ""
+      allowed_groups: ""
+      # 授权危险命令，最终回复，提醒时，自动艾特allowed_qqs中的第一个
+      auto_at: false
 
-      # ── 关键词触发 ──
-      # 群聊中匹配这些正则时自动响应（不区分大小写）
+      # ── 唤醒，需先通过白名单 ──
+      # 正则匹配唤醒
+      # 群聊中匹配这些正则时自动响应，每个正则用 - 'xxx'，注意缩进，不支持逗号分割
       mention_patterns:
-        - "纳猫"
-        - "帮我"
+        - '。。\s*$'
+      # 匹配后是否删除匹配的部分
+      remove_matched: true
 
-      # ── 用户白名单 ──
-      # 为空或不设置则拒绝所有用户
-      # 设置为 "all" 或 "*" 则允许所有用户
-      allowed_qq_ids: "123456,789012"   # 逗号分隔、列表、裸数字均可
+      # 艾特自己唤醒
+      at_self_wake: true
 
-      # ── 表情回应 ──
-      emoji_react: false                # 收到消息后随机回应表情（默认 false）
+      # —— 私聊始终唤醒 ——
+      private_always_wake: false
+
+      # ── 自定义指令前缀 ──
+      # 该前缀开头的消息自动识别为指令，转换成 "/" 并发送给网关
+      command_prefix: "/"
+
+      # ── 表情回应列表，为空则不启用 ──
+      # 多个用中英文逗号分隔或使用yaml的列表格式
+      emoji_ids: 124，148，127868
+      # 私聊消息不支持表情回应
+
+      # —— 自动将AI回复里带路径的内容当成文件发送 ——
+      # 通常这不是我们想要的，模型想发文件实际上应该用CQ码等，所以如果你未显示设置true，那么就是false
+      auto_send_local_files: false
+
+      # —— 单独设置本插件的日志级别 ——
+      # 未设置或空则为info，不区分大小写，可选：debug，info，warn，error，crit
+      log_level: info
 ```
 
 <details>
@@ -251,42 +264,24 @@ platforms:
 
 优先级：环境变量 > config.yaml > 默认值
 
-值的解析：先尝试 JSON（数字、布尔、列表、字典均支持），再识别布尔关键词（`off/false/no` → False，`on/true/yes` → True），其余原样返回字符串。
-
 ```bash
-# 基本配置
-NAPCAT_REVERSE_HOST=127.0.0.1
-NAPCAT_REVERSE_PORT=6700
-NAPCAT_ACCESS_TOKEN=your_token
-NAPCAT_HTTP_API_URL=http://127.0.0.1:5700
-NAPCAT_HTTP_API_TOKEN=your_http_token
-NAPCAT_BOT_SELF_ID=123456789
+# Websocket配置
+NAPCAT_WS_HOST=127.0.0.1
+NAPCAT_WS_PORT=6700
+NAPCAT_WS_TOKEN=your_token
 
-# 布尔值（以下写法等价）
-NAPCAT_EMOJI_REACT=false
-NAPCAT_EMOJI_REACT=off
-NAPCAT_EMOJI_REACT=no
-
-# 整数
+# 合并转发整数
 NAPCAT_MERGE_FORWARD_THRESHOLD=1000
 
-# JSON 字典（复杂值用 JSON）
-NAPCAT_DOWNLOAD_LIMITS='{"image":"20MB","video":"100MB"}'
-
-# JSON 数组或逗号分隔
-NAPCAT_MENTION_PATTERNS='["纳猫","帮我"]'
-NAPCAT_MENTION_PATTERNS=纳猫,帮我
+# 正则，使用环境变量时只支持一个值，不支持列表
+NAPCAT_MENTION_PATTERNS='。。\s*$'
 
 # 白名单
-NAPCAT_ALLOWED_QQ_IDS=123456,789012
-NAPCAT_ALLOWED_QQ_IDS='[123, 456]'        # JSON 数组也行
-NAPCAT_ALLOWED_QQ_IDS=123456              # 单个裸数字也行
+NAPCAT_ALLOWED_QQS=123456,789012
+NAPCAT_ALLOWED_GROUPS=223456
 
-# 白名单别名（仅在 config 未设 allowed_qq_ids 时生效）
-NAPCAT_ALLOWED_USERS=123456,789012
-
-# 允许所有用户（设置为 true 时跳过白名单）
-NAPCAT_ALLOW_ALL_USERS=false
+# 允许所有用户
+NAPCAT_ALLOWED_QQS='*'
 ```
 </details>
 

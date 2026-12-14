@@ -10,8 +10,8 @@ ALL_SHORTCUTS = ["478", "479", "324", "320"]
 
 
 async def post_prompt(h, prompt: str, shortcuts: int) -> str:
-    """Send ``prompt`` to the group; return its message id once the bot has added its reactions."""
-    result = await h.adapter.send(GROUP_CHAT, prompt)
+    """Send a marked approval prompt; return its message id after shortcut reactions."""
+    result = await h.adapter.send(GROUP_CHAT, prompt, metadata={"is_approval_prompt": True})
     assert result.success
     await h.napcat.wait_for_calls("set_msg_emoji_like", shortcuts)
     return result.message_id
@@ -19,7 +19,7 @@ async def post_prompt(h, prompt: str, shortcuts: int) -> str:
 
 async def test_group_prompt_gets_a_legend_and_shortcut_reactions(napcat_adapter):
     h = await napcat_adapter()
-    result = await h.adapter.send(GROUP_CHAT, FULL_PROMPT)
+    result = await h.adapter.send(GROUP_CHAT, FULL_PROMPT, metadata={"is_approval_prompt": True})
     [sent] = h.napcat.calls_of("send_group_msg")
     assert sent["message"].startswith(FULL_PROMPT)
     legend = sent["message"][len(FULL_PROMPT):]
@@ -30,7 +30,7 @@ async def test_group_prompt_gets_a_legend_and_shortcut_reactions(napcat_adapter)
 
 async def test_prompt_without_a_session_option_has_no_session_shortcut(napcat_adapter):
     h = await napcat_adapter()
-    await h.adapter.send(GROUP_CHAT, ONCE_PROMPT)
+    await h.adapter.send(GROUP_CHAT, ONCE_PROMPT, metadata={"is_approval_prompt": True})
     [sent] = h.napcat.calls_of("send_group_msg")
     assert "[CQ:face,id=324]" not in sent["message"]
     reactions = await h.napcat.wait_for_calls("set_msg_emoji_like", 3)
@@ -39,8 +39,16 @@ async def test_prompt_without_a_session_option_has_no_session_shortcut(napcat_ad
 
 async def test_private_prompt_is_sent_unchanged(napcat_adapter):
     h = await napcat_adapter()
-    await h.adapter.send(PRIVATE_CHAT, ONCE_PROMPT)
+    await h.adapter.send(PRIVATE_CHAT, ONCE_PROMPT, metadata={"is_approval_prompt": True})
     assert h.napcat.calls_of("send_private_msg") == [{"user_id": USER, "message": ONCE_PROMPT}]
+
+
+async def test_approval_words_in_regular_text_do_not_enable_shortcuts(napcat_adapter):
+    h = await napcat_adapter()
+    await h.adapter.send(GROUP_CHAT, "文档里提到了 /approve 和 /always。")
+    assert h.napcat.calls_of("set_msg_emoji_like") == []
+    [sent] = h.napcat.calls_of("send_group_msg")
+    assert "[CQ:face" not in sent["message"]
 
 
 @pytest.mark.parametrize("emoji, command", [

@@ -9,7 +9,7 @@ Use the ``pytest`` entry point, not ``python -m pytest``: ``-m`` puts the plugin
 ``sys.path``, and its ``utils.py`` then shadows Hermes' top-level ``utils`` module.
 
 Every test gets a throwaway HERMES_HOME and temp dir, no NAPCAT_* or proxy variables from the
-caller's shell, no terminal on stdin, and a plugin directory without a ``config.yaml``.
+caller's shell, and no terminal on stdin.
 """
 from __future__ import annotations
 
@@ -59,7 +59,6 @@ def pytest_configure(config):
 
 
 from hermes_qq_onebot import adapter as adapter_module  # noqa: E402
-from hermes_qq_onebot import config as config_module  # noqa: E402
 from hermes_qq_onebot import main as main_module  # noqa: E402
 from hermes_qq_onebot import message as message_module  # noqa: E402
 from hermes_qq_onebot import ws as ws_module  # noqa: E402
@@ -97,15 +96,6 @@ def _isolate(tmp_path, monkeypatch):
     for key in list(os.environ):
         if key.upper().startswith("NAPCAT_"):
             del os.environ[key]  # set by the code under test; monkeypatch restores the caller's own
-
-
-@pytest.fixture(autouse=True)
-def plugin_dir(tmp_path, monkeypatch) -> Path:
-    """Where Config looks for ``config.yaml``; never the real plugin directory."""
-    directory = tmp_path / "plugin"
-    directory.mkdir()
-    monkeypatch.setattr(config_module, "__file__", str(directory / "config.py"))
-    return directory
 
 
 @pytest.fixture(autouse=True)

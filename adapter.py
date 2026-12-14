@@ -1,30 +1,25 @@
-适配器实例 = None
+from __future__ import annotations
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .main import NapCat适配器
+
+适配器实例: NapCat适配器|None = None
 
 def 检查依赖() -> bool:
     msg = (
         "\033[91mNapCat适配器无法启用，必要依赖导入失败：{}\n"
-        "可在Hermes所在虚拟环境运行 pip install 'websockets>=13' httpx pyyaml "
-        "以补全依赖\033[0m"
+        "可在Hermes所在虚拟环境运行 pip install 'websockets>=13' httpx"
+        " 以补全依赖\033[0m"
     )
     try:
         import websockets  # noqa
         from websockets.asyncio.server import ServerConnection  # noqa
         import httpx  # noqa
+        return True
     except ImportError as e:
         print(msg.format(e))
         return False
-
-    # YAML 后端：PyYAML 或 ruamel.yaml 任选其一
-    try:
-        import yaml  # noqa
-        return True
-    except ImportError:
-        try:
-            import ruamel.yaml  # noqa
-            return True
-        except ImportError:
-            print(msg.format("yaml / ruamel.yaml 均未安装"))
-            return False
 
 def 已连接(_) -> bool:
     return True
@@ -52,10 +47,11 @@ def register(ctx):
         adapter_factory=创建适配器,
         check_fn=检查依赖,
         is_connected=已连接,
-        install_hint="pip install 'websockets>=13' httpx pyyaml   # 或 ruamel.yaml",
+        install_hint="pip install 'websockets>=13' httpx",
         # 用户授权环境变量
         allowed_users_env="NAPCAT_ALLOWED_QQS",
         allow_all_env="NAPCAT_ALLOW_ALL_QQS",
+        max_message_length=2000,
         # 显示
         emoji="🐾",
         # LLM 可见真实 QQ 号（@人、查群成员等需要真实 ID）
